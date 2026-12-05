@@ -615,10 +615,6 @@ async function occBatch(O) {
 async function runOcc(q, text) {
   S.occ = { q, text, items: [], page: 0, seen: new Set(), loading: true };
   try {
-    if (S.access) {
-      const g = S.lists.find(l => /gesehen/i.test(l.name));
-      if (g) (await listItems(g.id).catch(() => [])).forEach(it => S.occ.seen.add(keyOf(it)));
-    }
     await occBatch(S.occ);
     if (S.occ.items.length < 8 && !S.occ.end) await occBatch(S.occ);
   } finally { S.occ.loading = false; }
