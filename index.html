@@ -162,11 +162,13 @@ const S = {
 async function tmdb(path, { method = 'GET', body, user = false } = {}) {
   const token = user ? S.access?.token : S.readToken;
   if (!token) throw new Error('Kein Schlüssel');
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 12000);
   const r = await fetch(API + path, {
-    method,
+    signal: ctl.signal, method,
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json;charset=utf-8', Accept: 'application/json' },
     body: body ? JSON.stringify(body) : undefined
   });
+  clearTimeout(tm);
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.success === false) throw new Error(j.status_message || ('Fehler ' + r.status));
   return j;
@@ -407,7 +409,7 @@ async function loadTips() {
     const mine = perList.flat();
     const have = new Set(mine.map(keyOf));
     const score = new Map();
-    const seeds = mine.slice(0, 15);
+    const seeds = mine.slice(0, 8);
     let basis = 'deinen Listen';
     if (seeds.length) {
       await Promise.all(seeds.map(async (sd, si) => {
@@ -422,7 +424,7 @@ async function loadTips() {
       }));
     }
     let tips = [...score.values()].filter(x => x.it.poster_path && (x.it.vote_count || 0) >= 100)
-      .sort((a, b) => b.s - a.s || (b.it.popularity || 0) - (a.it.popularity || 0)).map(x => x.it).slice(0, 60);
+      .sort((a, b) => b.s - a.s || (b.it.popularity || 0) - (a.it.popularity || 0)).map(x => x.it).slice(0, 40);
     if (tips.length < 8) {
       basis = tips.length ? 'deinen Listen und Diensten' : 'deinen Diensten';
       const prov = S.services.join('|');
@@ -431,10 +433,12 @@ async function loadTips() {
       const extra = [...(m.results || []).map(r => ({ ...r, media_type: 'movie' })), ...(t.results || []).map(r => ({ ...r, media_type: 'tv' }))]
         .filter(r => !have.has(keyOf(r)) && !tips.some(x => keyOf(x) === keyOf(r)))
         .sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
-      tips = tips.concat(extra);
+      tips = tips.concat(extra).slice(0, 40);
     }
-    await Promise.all(tips.map(it => providers(typeOf(it), it.id)));
-    S.tips = { items: tips, basis };
+    let done = 0, next = 0;
+    const worker = async () => { while (next < tips.length) { const it = tips[next++]; await providers(typeOf(it), it.id); setStatus(`Prüfe Streaming-Dienste … ${++done} von ${tips.length}`); } };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    S.tips = { items: tips, basis, limit: 12 };
   } catch (e) { setStatus('Vorschläge konnten nicht geladen werden: ' + e.message); return; }
   if (S.view === 'tips' && !S.query) render();
 }
@@ -443,7 +447,13 @@ async function renderTips() {
   const resolved = await Promise.all(S.tips.items.map(async it => ({ it, de: await providers(typeOf(it), it.id) })));
   const shown = S.tipsOnlyMine ? resolved.filter(x => flatOf(x.de).some(p => S.services.includes(p.provider_id))).map(x => x.it) : S.tips.items;
   setStatus(`Passend zu ${S.tips.basis}`);
-  const ok = renderGrid(shown);
+  const ok = renderGrid(shown.slice(0, S.tips.limit));
+  if (ok && shown.length > S.tips.limit) {
+    const m = document.createElement('div'); m.className = 'more';
+    m.innerHTML = `<button class="btn ghost">Weitere Vorschläge</button>`;
+    m.firstChild.onclick = () => { S.tips.limit += 12; render(); };
+    $('#view').appendChild(m);
+  }
   if (!ok) $('#view').innerHTML = `<div class="empty"><h2>Gerade keine passenden Vorschläge</h2><p>Setz ein paar Filme oder Serien auf deine Listen${S.tipsOnlyMine ? ' oder zeig auch Titel außerhalb deiner Dienste' : ''}.</p></div>`;
   const bar = document.createElement('div'); bar.className = 'tipbar';
   bar.innerHTML = `<label><input type="checkbox" id="onlyMine" ${S.tipsOnlyMine ? 'checked' : ''}>Nur auf meinen Diensten</label><button class="btn ghost" id="tipRefresh">Neu laden</button>`;
