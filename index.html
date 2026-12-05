@@ -173,6 +173,14 @@ textarea{min-height:84px;font-size:13px;font-family:ui-monospace,monospace;overf
 .err{color:var(--accent)}
 hr{border:0;border-top:.5px solid var(--line);margin:22px 0}
 .toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--glass);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);color:var(--ink);padding:11px 18px;border-radius:999px;font-weight:600;z-index:50;font-size:15px;box-shadow:0 10px 30px rgba(0,0,0,.3);border:.5px solid var(--line);animation:up .25s ease;white-space:nowrap;max-width:calc(100% - 32px);overflow:hidden;text-overflow:ellipsis}
+.nope{position:absolute;top:8px;left:8px;width:30px;height:30px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);z-index:2}
+.nope:active{transform:scale(.9)}
+.card{position:relative}
+.card.gone{animation:gone .3s ease forwards}
+@keyframes gone{to{opacity:0;transform:scale(.9)}}
+.taste{display:flex;flex-wrap:wrap;gap:6px;margin:-6px 0 16px}
+.taste .pill.up{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
+.taste .pill.down{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent)}
 .skel{height:54px;border-radius:16px;background:var(--fill);animation:pulse 1.2s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.5}}
 </style>
@@ -293,8 +301,9 @@ function imdb(type, id) {
 function cardHTML(it, i) {
   const type = typeOf(it);
   const img = it.poster_path ? `<img src="${IMG}w342${esc(it.poster_path)}" alt="" loading="lazy">` : `<div class="ph">${esc(titleOf(it))}</div>`;
+  const nope = S.view === 'tips' && !S.query ? `<span class="nope" role="button" tabindex="0" data-nope="${i}" aria-label="Nicht mehr empfehlen" title="Nicht mehr empfehlen"><svg width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span>` : '';
   return `<button class="card" data-i="${i}">
-    <div class="poster">${img}<span data-imdb="${type}-${it.id}"></span>${it.account_rating?.value ? `<span class="mine-r">Ich: ${esc(Math.round(it.account_rating.value))}</span>` : ''}</div>
+    <div class="poster">${nope}${img}<span data-imdb="${type}-${it.id}"></span>${it.account_rating?.value ? `<span class="mine-r">Ich: ${esc(Math.round(it.account_rating.value))}</span>` : ''}</div>
     <div class="t">${esc(titleOf(it))}</div><div class="y">${type === 'tv' ? 'Serie' : 'Film'}${yearOf(it) ? ' · ' + esc(yearOf(it)) : ''}</div>
     <div class="logos" data-logos="${type}-${it.id}"></div></button>`;
 }
@@ -302,7 +311,11 @@ function renderGrid(items) {
   const shown = items.filter(it => S.type === 'all' || typeOf(it) === S.type);
   if (!shown.length) return false;
   $('#view').innerHTML = `<div class="grid">${shown.map(it => cardHTML(it, items.indexOf(it))).join('')}</div>`;
-  $('#view').querySelectorAll('.card').forEach(c => c.onclick = () => openDetail(items[+c.dataset.i]));
+  $('#view').querySelectorAll('.card').forEach(c => c.onclick = e => {
+    const n = e.target.closest('[data-nope]');
+    if (n) { e.stopPropagation(); c.classList.add('gone'); dismiss(items[+n.dataset.nope]); return; }
+    openDetail(items[+c.dataset.i]);
+  });
   shown.forEach(async it => {
     const type = typeOf(it), de = await providers(type, it.id);
     const el = document.querySelector(`[data-logos="${type}-${it.id}"]`);
@@ -319,7 +332,7 @@ function renderChips() {
   bar.hidden = !S.access;
   bar.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-current', String(S.view === b.dataset.view && !S.query)));
   if (!S.access || S.view !== 'list' || S.query) { sub.innerHTML = ''; return; }
-  sub.innerHTML = S.lists.map(l => `<button class="chip" data-id="${esc(l.id)}" aria-pressed="${String(l.id) === String(S.current)}">${esc(l.name)}<small>${l.number_of_items ?? ''}</small></button>`).join('')
+  sub.innerHTML = S.lists.filter(l => l !== notList()).map(l => `<button class="chip" data-id="${esc(l.id)}" aria-pressed="${String(l.id) === String(S.current)}">${esc(l.name)}<small>${l.number_of_items ?? ''}</small></button>`).join('')
     + `<button class="chip" id="newList">+ Neue Liste</button>`;
   sub.querySelectorAll('.chip[data-id]').forEach(b => b.onclick = () => { S.current = b.dataset.id; store.set('current', S.current); loadList(); });
   $('#newList').onclick = openNewList;
@@ -508,12 +521,42 @@ async function qualityCheck(items) {
   await Promise.all(Array.from({ length: 6 }, worker));
   return items.filter(it => keep.has(it));
 }
+const notList = () => S.lists.find(l => /nicht interessiert/i.test(l.name)) || null;
+let GENRES = null;
+async function genreNames() {
+  if (GENRES) return GENRES;
+  const [m, t] = await Promise.all([tmdb('/3/genre/movie/list?language=de-DE').catch(() => ({})), tmdb('/3/genre/tv/list?language=de-DE').catch(() => ({}))]);
+  GENRES = {}; [...(m.genres || []), ...(t.genres || [])].forEach(g => { GENRES[g.id] = g.name.split(' & ')[0]; });
+  return GENRES;
+}
+// Geschmack: Genre-Gewichte aus Bewertungen (gut +, schlecht −) und Ablehnungen (−)
+function buildTaste(rated, nope) {
+  const sum = {}, cnt = {};
+  const add = (it, w) => (it.genre_ids || []).forEach(g => { sum[g] = (sum[g] || 0) + w; cnt[g] = (cnt[g] || 0) + 1; });
+  rated.forEach(r => add(r, ((r.account_rating?.value || 6) - 6) / 4));
+  nope.forEach(r => add(r, -0.6));
+  const w = {}; Object.keys(sum).forEach(g => { w[g] = sum[g] / (cnt[g] + 2); });
+  return w;
+}
+function tasteFactor(it, w) {
+  const g = (it.genre_ids || []).map(x => w[x]).filter(v => v !== undefined);
+  if (!g.length) return 1;
+  return Math.exp(1.4 * g.reduce((a, b) => a + b, 0) / g.length);
+}
+async function dismiss(it) {
+  if (!it) return;
+  const k = keyOf(it);
+  if (S.tips) { S.tips.items = S.tips.items.filter(x => keyOf(x) !== k); S.tips.seen.add(k); (it.genre_ids || []).forEach(g => { S.tips.taste[g] = (S.tips.taste[g] || 0) - 0.15; }); }
+  toast('Wird nicht mehr empfohlen');
+  setTimeout(() => { if (S.view === 'tips' && !S.query) render(); }, 280);
+  try { const l = await ensureList(notList, 'Nicht interessiert'); await addTo(l.id, it); } catch (e) { toast('Konnte nicht gespeichert werden: ' + e.message); }
+}
 async function tipBatch(T) {
   const score = new Map();
-  const seeds = T.seedPool.splice(0, 6);
+  const seeds = T.seedPool.splice(0, 6).concat(T.badPool.splice(0, 2));
   if (seeds.length) {
     await Promise.all(seeds.map(async sd => {
-      const t = typeOf(sd), w = sd.account_rating?.value ? sd.account_rating.value / 7 : 0.8;
+      const t = typeOf(sd), w = sd.bad ? -1.5 : sd.account_rating?.value ? sd.account_rating.value / 7 : 0.8;
       const pg = 1 + Math.floor(Math.random() * 2);
       const j = await tmdb(`/3/${t}/${sd.id}/recommendations?language=de-DE&page=${pg}`).catch(() => ({}));
       (j.results || []).forEach((r, ri) => {
@@ -524,17 +567,19 @@ async function tipBatch(T) {
       });
     }));
   }
-  let batch = [...score.values()].filter(x => x.it.poster_path && (x.it.vote_count || 0) >= 150 && (x.it.vote_average || 0) >= 6.2)
-    .map(x => ({ ...x, s: x.s * (0.75 + Math.random() * 0.5) })).sort((a, b) => b.s - a.s).map(x => x.it).slice(0, 24);
-  if (!seeds.length || batch.length < 6) {
+  let batch = [...score.values()].filter(x => x.s > 0 && x.it.poster_path && (x.it.vote_count || 0) >= 150 && (x.it.vote_average || 0) >= 6.2)
+    .map(x => ({ ...x, s: x.s * tasteFactor(x.it, T.taste) * (0.8 + Math.random() * 0.4) })).filter(x => tasteFactor(x.it, T.taste) > 0.55)
+    .sort((a, b) => b.s - a.s).map(x => x.it).slice(0, 24);
+  if (!seeds.some(x => !x.bad) || batch.length < 6) {
     if (!seeds.length) T.basis = T.liked ? 'deinen Lieblingen und Diensten' : 'deinen Diensten';
     T.dpage = (T.dpage || Math.floor(Math.random() * 3)) + 1;
     const q = `language=de-DE&watch_region=DE&with_watch_providers=${S.services.join('|')}&with_watch_monetization_types=flatrate&sort_by=popularity.desc&vote_count.gte=300&vote_average.gte=${MIN_RATING}&page=${T.dpage}`;
     const [m, t] = await Promise.all([tmdb('/3/discover/movie?' + q).catch(() => ({})), tmdb('/3/discover/tv?' + q).catch(() => ({}))]);
     const extra = shuffle([...(m.results || []).map(r => ({ ...r, media_type: 'movie' })), ...(t.results || []).map(r => ({ ...r, media_type: 'tv' }))]
-      .filter(r => r.poster_path && !T.seen.has(keyOf(r)) && !batch.some(x => keyOf(x) === keyOf(r))));
+      .filter(r => r.poster_path && !T.seen.has(keyOf(r)) && !batch.some(x => keyOf(x) === keyOf(r)) && tasteFactor(r, T.taste) > 0.6))
+      .map(r => ({ r, s: tasteFactor(r, T.taste) * (0.7 + Math.random() * 0.6) })).sort((a, b) => b.s - a.s).map(x => x.r);
     batch = batch.concat(extra);
-    if (!extra.length && !T.seedPool.length) T.end = true;
+    if (!extra.length && !T.seedPool.length && T.dpage > 8) T.end = true;
   }
   batch.forEach(it => T.seen.add(keyOf(it)));
   const good = await qualityCheck(batch);
@@ -554,10 +599,15 @@ async function loadTips() {
     const liked = rated.filter(r => (r.account_rating?.value || 0) >= 7);
     // Lieblinge zuerst (zufällig gemischt, höher bewertete öfter), danach Merkliste als Ergänzung
     const weighted = shuffle(liked).sort((a, b) => (b.account_rating.value + Math.random() * 3) - (a.account_rating.value + Math.random() * 3));
-    const wish = shuffle(perList[0] || []);
+    const wl = wishList(), nl = notList();
+    const wish = shuffle(wl ? perList[S.lists.indexOf(wl)] || [] : []);
+    const nope = nl ? perList[S.lists.indexOf(nl)] || [] : [];
+    const disliked = shuffle(rated.filter(r => (r.account_rating?.value || 10) <= 4)).slice(0, 4).map(r => ({ ...r, bad: true }));
     const seedPool = weighted.concat(liked.length >= 4 ? wish.slice(0, 4) : wish);
     const seen = new Set([...mine.map(keyOf), ...rated.map(keyOf), ...store.get('shownTips', [])]);
-    const T = { items: [], basis: liked.length ? 'Titeln, die du mit 7+ bewertet hast' : 'deinen Listen', liked: liked.length, limit: 12, seedPool, seen };
+    const taste = buildTaste(rated, nope);
+    const T = { items: [], basis: liked.length ? 'deinen Bewertungen' : 'deinen Listen', liked: liked.length, limit: 12, seedPool, badPool: disliked, seen, taste, signals: rated.length + nope.length };
+    genreNames().catch(() => {});
     let guard = 0;
     while (T.items.length < 12 && !T.end && guard++ < 4) await tipBatch(T);
     if (!T.items.length && store.get('shownTips', []).length) { store.set('shownTips', []); return loadTips(); }
@@ -582,7 +632,7 @@ function visibleTips() {
 async function renderTips() {
   if (!S.tips) return loadTips();
   const shown = visibleTips();
-  setStatus(`Passend zu ${S.tips.basis} · ab ${S.omdbKey ? 'IMDb' : 'TMDB'} 6,5`);
+  setStatus(`Passend zu ${S.tips.basis} · ab ${S.omdbKey ? 'IMDb' : 'TMDB'} 6,5 · mit ✕ ausblenden`);
   const ok = renderGrid(shown.slice(0, S.tips.limit));
   if (!ok) $('#view').innerHTML = `<div class="empty panel"><h2>Gerade keine passenden Vorschläge</h2><p>Setz ein paar Filme oder Serien auf deine Listen${S.tipsOnlyMine ? ' oder zeig auch Titel außerhalb deiner Dienste' : ''}.</p></div>`;
   if (!S.tips.end || shown.length > S.tips.limit) {
@@ -595,6 +645,15 @@ async function renderTips() {
   const bar = document.createElement('div'); bar.className = 'toolbar';
   bar.innerHTML = `<button class="btn" id="tipRefresh"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>Neue Vorschläge</button><label class="sw"><input type="checkbox" id="onlyMine" ${S.tipsOnlyMine ? 'checked' : ''}>Nur meine Dienste</label>`;
   $('#view').prepend(bar);
+  if (GENRES && S.tips.signals) {
+    const ent = Object.entries(S.tips.taste).filter(([g]) => GENRES[g]).sort((a, b) => b[1] - a[1]);
+    const up = ent.filter(e => e[1] > 0.08).slice(0, 3), down = ent.filter(e => e[1] < -0.08).slice(-3).reverse();
+    if (up.length || down.length) {
+      const t = document.createElement('div'); t.className = 'taste';
+      t.innerHTML = `<span class="pill">Dein Geschmack</span>` + up.map(([g]) => `<span class="pill up">+ ${esc(GENRES[g])}</span>`).join('') + down.map(([g]) => `<span class="pill down">− ${esc(GENRES[g])}</span>`).join('');
+      bar.after(t);
+    }
+  }
   $('#onlyMine').onchange = e => { S.tipsOnlyMine = e.target.checked; store.set('tipsOnlyMine', S.tipsOnlyMine); render(); };
   $('#tipRefresh').onclick = () => { S.tips = null; loadTips(); };
 }
@@ -815,7 +874,7 @@ async function renderActions(it, opts = {}) {
   const wish = wishList(), seen = seenList();
   const inWish = !!(wish && st[wish.id]), inSeen = !!(seen && st[seen.id]) || !!cur;
   if (cur && seen && !st[seen.id]) { st = { ...st, [seen.id]: true }; addTo(seen.id, it).catch(() => {}); }
-  const others = S.lists.filter(l => l !== wish && l !== seen);
+  const others = S.lists.filter(l => l !== wish && l !== seen && l !== notList());
   const extra = others.length ? `<details class="ml"><summary>Weitere Listen</summary><div class="chips">${others.map(l => `<button class="chip" data-l="${esc(l.id)}" aria-pressed="${!!st[l.id]}">${st[l.id] ? '✓ ' : '+ '}${esc(l.name)}</button>`).join('')}</div></details>` : '';
 
   if (inSeen || opts.rate) {
@@ -842,7 +901,8 @@ async function renderActions(it, opts = {}) {
     box.innerHTML = `<div class="act2">
       <button class="big ${inWish ? 'on' : ''}" id="aWish">${inWish ? ICON.check : ICON.mark}${inWish ? 'Gemerkt' : 'Will ich sehen'}</button>
       <button class="big primary" id="aSeen">${ICON.check}Schon gesehen</button></div>
-      ${inWish ? '<div class="links"><button class="linkbtn" id="unwish">Von „Will ich sehen“ entfernen</button></div>' : ''}${extra}`;
+      <div class="links">${inWish ? '<button class="linkbtn" id="unwish">Von „Will ich sehen“ entfernen</button>' : ''}<button class="linkbtn" id="aNope">Nicht mehr empfehlen</button></div>${extra}`;
+    $('#aNope').onclick = () => { closeSheet(); dismiss(it); };
     $('#aWish').onclick = async () => {
       if (inWish) return;
       try { const wl = await ensureList(wishList, 'Will ich sehen'); await addTo(wl.id, it); doneAndBack(it, 'Zu „Will ich sehen“ hinzugefügt'); }
