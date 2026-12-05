@@ -44,7 +44,7 @@ h1 span{color:var(--red)}
 .chip{flex:none;font:600 14px Inter,sans-serif;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer;white-space:nowrap}
 .chip[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
 .chip small{opacity:.7;font-weight:500;margin-left:4px}
-main{padding-block:18px 60px}
+main{padding-block:18px 110px}
 .status{color:var(--mute);margin:4px 0 14px;font-size:15px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:18px 14px}
 @media(max-width:480px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -71,7 +71,10 @@ a{color:var(--red)}
 /* sheets */
 .veil{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:20;display:flex;align-items:flex-end;justify-content:center}
 @media(min-width:760px){.veil{align-items:center}}
-.sheet{background:var(--bg);width:min(760px,100%);max-height:92svh;overflow:auto;border-radius:20px 20px 0 0;padding:20px max(20px,env(safe-area-inset-left,0px)) calc(24px + env(safe-area-inset-bottom,0px))}
+.sheet{background:var(--bg);width:min(760px,100%);max-height:92svh;overflow:auto;border-radius:20px 20px 0 0;padding:20px max(20px,env(safe-area-inset-left,0px)) calc(90px + env(safe-area-inset-bottom,0px))}
+#listBox h3{margin-top:4px}
+#listBox{margin:16px 0 4px}
+.more{margin-top:22px}
 @media(min-width:760px){.sheet{border-radius:20px}}
 .sheet-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 .sheet h2{font:800 26px/1.1 Archivo,sans-serif;letter-spacing:-.02em;margin:0}
@@ -220,6 +223,12 @@ function render() {
   if (!S.readToken) { setStatus(''); $('#view').innerHTML = setupHTML(); bindSetup(); return; }
   if (S.query) {
     const ok = renderGrid(S.results);
+    if (ok && S.hidden?.length) {
+      const b = document.createElement('div'); b.className = 'more';
+      b.innerHTML = `<button class="btn ghost">${S.hidden.length} unbekanntere Titel zeigen</button>`;
+      b.firstChild.onclick = () => { S.results = S.results.concat(S.hidden); S.hidden = []; render(); };
+      $('#view').appendChild(b);
+    }
     setStatus(ok ? `Ergebnisse für „${S.query}“` : '');
     if (!ok) $('#view').innerHTML = `<div class="empty"><h2>Nichts gefunden</h2><p>Für „${esc(S.query)}“ gibt es keine Treffer${S.type !== 'all' ? ' in dieser Kategorie' : ''}.</p></div>`;
     return;
@@ -262,7 +271,11 @@ async function doSearch() {
   try {
     const j = await tmdb(`/3/search/multi?query=${encodeURIComponent(q)}&language=de-DE&region=DE&include_adult=false`);
     if (seq !== searchSeq) return;
-    S.results = (j.results || []).filter(r => r.media_type === 'movie' || r.media_type === 'tv');
+    const all = (j.results || []).filter(r => r.media_type === 'movie' || r.media_type === 'tv');
+    const known = r => r.poster_path && (r.vote_count || 0) >= 40;
+    S.results = all.filter(known).sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+    S.hidden = all.filter(r => !known(r));
+    if (!S.results.length) { S.results = all; S.hidden = []; }
     render();
   } catch (e) { setStatus('Suche fehlgeschlagen: ' + e.message); }
 }
@@ -356,8 +369,8 @@ async function openDetail(it) {
     <div class="detail"><div class="poster">${img}</div><div>
       <p class="meta">${type === 'tv' ? 'Serie' : 'Film'}${yearOf(it) ? ' · ' + esc(yearOf(it)) : ''}${it.vote_average ? ' · ★ ' + esc(it.vote_average.toFixed(1)) : ''}</p>
       <p class="ov">${esc(it.overview || 'Keine Beschreibung vorhanden.')}</p></div></div>
-    <div id="provBox"><p class="help">Lade Streaming-Infos …</p></div>
-    <div id="listBox"></div>`);
+    <div id="listBox"></div>
+    <div id="provBox"><p class="help">Lade Streaming-Infos …</p></div>`);
   const de = await providers(type, it.id);
   const group = (title, arr) => {
     arr = uniq(arr || []); if (!arr.length) return '';
@@ -365,10 +378,10 @@ async function openDetail(it) {
     return `<h3>${title}</h3><div class="prov">${arr.map(p => { const m = S.services.includes(p.provider_id); return `<div class="p ${m ? 'mine' : ''}"><img src="${IMG}w92${esc(p.logo_path)}" alt=""><span>${esc(p.provider_name)}${m ? '<br><b>hast du</b>' : ''}</span></div>`; }).join('')}</div>`;
   };
   const box = $('#provBox'); if (!box) return;
+  renderListBox(it);
   box.innerHTML = de ? (group('Im Abo / kostenlos', flatOf(de)) + group('Leihen', de.rent) + group('Kaufen', de.buy) || '<h3>Streaming</h3><p class="help">Gerade bei keinem Anbieter in Deutschland.</p>')
     + (de.link ? `<p class="help">Quelle: JustWatch über TMDB · <a href="${esc(de.link)}" target="_blank" rel="noopener">Direkt zum Anbieter</a></p>` : '')
     : '<h3>Streaming</h3><p class="help">Gerade bei keinem Anbieter in Deutschland.</p>';
-  renderListBox(it);
 }
 async function renderListBox(it) {
   const box = $('#listBox'); if (!box) return;
