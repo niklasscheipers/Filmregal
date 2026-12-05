@@ -75,6 +75,11 @@ a{color:var(--red)}
 #listBox h3{margin-top:4px}
 #listBox{margin:16px 0 4px}
 .more{margin-top:22px}
+.chip.tip{border-color:var(--green);color:var(--green)}
+.chip.tip[aria-pressed=true]{background:var(--green);border-color:var(--green);color:var(--bg)}
+.tipbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px}
+.tipbar label{display:flex;align-items:center;gap:8px;font-size:15px;cursor:pointer}
+.tipbar input{width:20px;height:20px;accent-color:var(--green)}
 @media(min-width:760px){.sheet{border-radius:20px}}
 .sheet-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 .sheet h2{font:800 26px/1.1 Archivo,sans-serif;letter-spacing:-.02em;margin:0}
@@ -147,7 +152,7 @@ const S = {
   access: store.get('access', null), // {token, account}
   services: store.get('services', DEFAULT_SERVICES),
   lists: [], current: store.get('current', null), items: [],
-  type: 'all', query: '', results: [], provCache: {}, allProviders: null
+  type: 'all', query: '', view: 'list', tips: null, tipsOnlyMine: store.get('tipsOnlyMine', true), results: [], provCache: {}, allProviders: null
 };
 
 async function tmdb(path, { method = 'GET', body, user = false } = {}) {
@@ -212,10 +217,11 @@ function renderGrid(items) {
 function renderChips() {
   const el = $('#chips');
   if (!S.access) { el.innerHTML = ''; return; }
-  el.innerHTML = S.lists.map(l => `<button class="chip" data-id="${esc(l.id)}" aria-pressed="${String(l.id) === String(S.current) && !S.query}">${esc(l.name)}<small>${l.number_of_items ?? ''}</small></button>`).join('')
+  el.innerHTML = `<button class="chip tip" id="tipChip" aria-pressed="${S.view === 'tips' && !S.query}">Vorschläge</button>` + S.lists.map(l => `<button class="chip" data-id="${esc(l.id)}" aria-pressed="${S.view === 'list' && String(l.id) === String(S.current) && !S.query}">${esc(l.name)}<small>${l.number_of_items ?? ''}</small></button>`).join('')
     + `<button class="chip" id="newList">+ Neue Liste</button>`;
-  el.querySelectorAll('.chip[data-id]').forEach(b => b.onclick = () => { S.current = b.dataset.id; store.set('current', S.current); $('#q').value = ''; S.query = ''; loadList(); });
+  el.querySelectorAll('.chip[data-id]').forEach(b => b.onclick = () => { S.view = 'list'; S.current = b.dataset.id; store.set('current', S.current); $('#q').value = ''; S.query = ''; loadList(); });
   $('#newList').onclick = openNewList;
+  $('#tipChip').onclick = () => { S.view = 'tips'; $('#q').value = ''; S.query = ''; renderChips(); if (S.tips) render(); else loadTips(); };
 }
 function setStatus(t) { $('#status').textContent = t; }
 function render() {
@@ -238,6 +244,7 @@ function render() {
     $('#view').innerHTML = `<div class="empty"><h2>Suche ist bereit</h2><p>Tippe oben einen Titel ein. Für deine Listen verbinde einmal dein TMDB-Konto, dann sind sie auf allen Geräten gleich.</p><div class="actions"><button class="btn" id="go">Konto verbinden</button></div></div>`;
     $('#go').onclick = login; return;
   }
+  if (S.view === 'tips') return renderTips();
   const list = S.lists.find(l => String(l.id) === String(S.current));
   setStatus(list ? `${list.name} · ${S.items.length} ${S.items.length === 1 ? 'Titel' : 'Titel'}` : '');
   if (!renderGrid(S.items)) $('#view').innerHTML = `<div class="empty"><h2>Diese Liste ist noch leer</h2><p>Such oben nach einem Film oder einer Serie und tippe dann auf den Namen dieser Liste.</p></div>`;
@@ -352,6 +359,69 @@ async function listStatus(it) {
   return out;
 }
 
+// ---------- Vorschläge ----------
+const keyOf = it => typeOf(it) + '-' + it.id;
+async function listItems(id) {
+  let page = 1, all = [], total = 1;
+  do {
+    const j = await tmdb(`/4/list/${id}?page=${page}&language=de-DE`, { user: true });
+    all = all.concat(j.results || []); total = j.total_pages || 1; page++;
+  } while (page <= total && page <= 5);
+  return all;
+}
+async function loadTips() {
+  setStatus('Suche Vorschläge für dich …');
+  $('#view').innerHTML = '';
+  try {
+    const perList = await Promise.all(S.lists.map(l => listItems(l.id).catch(() => [])));
+    const mine = perList.flat();
+    const have = new Set(mine.map(keyOf));
+    const score = new Map();
+    const seeds = mine.slice(0, 15);
+    let basis = 'deinen Listen';
+    if (seeds.length) {
+      await Promise.all(seeds.map(async (sd, si) => {
+        const t = typeOf(sd);
+        const j = await tmdb(`/3/${t}/${sd.id}/recommendations?language=de-DE&page=1`).catch(() => ({}));
+        (j.results || []).forEach((r, ri) => {
+          r.media_type = r.media_type || t;
+          const k = keyOf(r); if (have.has(k)) return;
+          const cur = score.get(k) || { it: r, s: 0 };
+          cur.s += 1 + (20 - Math.min(ri, 19)) / 20; score.set(k, cur);
+        });
+      }));
+    }
+    let tips = [...score.values()].filter(x => x.it.poster_path && (x.it.vote_count || 0) >= 100)
+      .sort((a, b) => b.s - a.s || (b.it.popularity || 0) - (a.it.popularity || 0)).map(x => x.it).slice(0, 60);
+    if (tips.length < 8) {
+      basis = tips.length ? 'deinen Listen und Diensten' : 'deinen Diensten';
+      const prov = S.services.join('|');
+      const q = `language=de-DE&watch_region=DE&with_watch_providers=${prov}&with_watch_monetization_types=flatrate&sort_by=popularity.desc&vote_count.gte=300`;
+      const [m, t] = await Promise.all([tmdb('/3/discover/movie?' + q), tmdb('/3/discover/tv?' + q)]);
+      const extra = [...(m.results || []).map(r => ({ ...r, media_type: 'movie' })), ...(t.results || []).map(r => ({ ...r, media_type: 'tv' }))]
+        .filter(r => !have.has(keyOf(r)) && !tips.some(x => keyOf(x) === keyOf(r)))
+        .sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+      tips = tips.concat(extra);
+    }
+    await Promise.all(tips.map(it => providers(typeOf(it), it.id)));
+    S.tips = { items: tips, basis };
+  } catch (e) { setStatus('Vorschläge konnten nicht geladen werden: ' + e.message); return; }
+  if (S.view === 'tips' && !S.query) render();
+}
+async function renderTips() {
+  if (!S.tips) return loadTips();
+  const resolved = await Promise.all(S.tips.items.map(async it => ({ it, de: await providers(typeOf(it), it.id) })));
+  const shown = S.tipsOnlyMine ? resolved.filter(x => flatOf(x.de).some(p => S.services.includes(p.provider_id))).map(x => x.it) : S.tips.items;
+  setStatus(`Passend zu ${S.tips.basis}`);
+  const ok = renderGrid(shown);
+  if (!ok) $('#view').innerHTML = `<div class="empty"><h2>Gerade keine passenden Vorschläge</h2><p>Setz ein paar Filme oder Serien auf deine Listen${S.tipsOnlyMine ? ' oder zeig auch Titel außerhalb deiner Dienste' : ''}.</p></div>`;
+  const bar = document.createElement('div'); bar.className = 'tipbar';
+  bar.innerHTML = `<label><input type="checkbox" id="onlyMine" ${S.tipsOnlyMine ? 'checked' : ''}>Nur auf meinen Diensten</label><button class="btn ghost" id="tipRefresh">Neu laden</button>`;
+  $('#view').prepend(bar);
+  $('#onlyMine').onchange = e => { S.tipsOnlyMine = e.target.checked; store.set('tipsOnlyMine', S.tipsOnlyMine); render(); };
+  $('#tipRefresh').onclick = () => { S.tips = null; loadTips(); };
+}
+
 // ---------- Sheets ----------
 function sheet(html) {
   $('#sheetRoot').innerHTML = `<div class="veil" id="veil"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`;
@@ -397,6 +467,7 @@ async function renderListBox(it) {
       if (on) { await removeFrom(id, it); toast('Aus „' + b.textContent.slice(2) + '“ entfernt'); }
       else { await addTo(id, it); toast('Zu „' + b.textContent.slice(2) + '“ hinzugefügt'); }
       if (String(id) === String(S.current)) { if (on) S.items = S.items.filter(x => !(x.id === it.id && typeOf(x) === typeOf(it))); else S.items.unshift({ ...it, media_type: typeOf(it) }); }
+      if (S.tips) S.tips.items = S.tips.items.filter(x => keyOf(x) !== keyOf(it));
       renderChips(); if (!S.query) render();
       renderListBox(it);
     } catch (e) { toast('Hat nicht geklappt: ' + e.message); b.disabled = false; }
