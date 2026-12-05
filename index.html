@@ -286,7 +286,7 @@ function setupHTML() {
   <ol><li>Auf <a href="https://www.themoviedb.org/signup" target="_blank" rel="noopener">themoviedb.org</a> ein kostenloses Konto anlegen.</li>
   <li>Unter <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Einstellungen → API</a> einen Schlüssel beantragen (privat).</li>
   <li>Dort den langen <b>„API-Lesezugriffstoken“</b> kopieren (beginnt mit „eyJ“) und hier einfügen.</li></ol>
-  <label class="f" for="tokIn">API-Lesezugriffstoken</label><input class="txt" id="tokIn" placeholder="eyJhbGciOi…">
+  <label class="f" for="tokIn">API-Lesezugriffstoken oder Geräte-Code</label><input class="txt" id="tokIn" placeholder="eyJhbGciOi… oder FR1:…">
   <div class="actions"><button class="btn" id="tokSave">Speichern</button></div>
   <p class="help">Schon auf einem anderen Gerät eingerichtet? Dann dort unter Einstellungen den Geräte-Code kopieren und hier einfügen.</p>
   <p class="err" id="tokErr"></p></div>`;
@@ -294,6 +294,7 @@ function setupHTML() {
 function bindSetup() {
   $('#tokSave').onclick = async () => {
     const v = $('#tokIn').value.trim();
+    if (!v) { $('#tokErr').textContent = 'Bitte zuerst den Token oder Geräte-Code ins Feld einfügen.'; return; }
     if (v.startsWith('FR1:')) return importCode(v);
     S.readToken = v;
     try { await tmdb('/3/configuration'); store.set('readToken', v); toast('Schlüssel gespeichert'); render(); }
