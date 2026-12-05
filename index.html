@@ -286,7 +286,7 @@ function setupHTML() {
   <ol><li>Auf <a href="https://www.themoviedb.org/signup" target="_blank" rel="noopener">themoviedb.org</a> ein kostenloses Konto anlegen.</li>
   <li>Unter <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Einstellungen → API</a> einen Schlüssel beantragen (privat).</li>
   <li>Dort den langen <b>„API-Lesezugriffstoken“</b> kopieren (beginnt mit „eyJ“) und hier einfügen.</li></ol>
-  <label class="f" for="tokIn">API-Lesezugriffstoken oder Geräte-Code</label><input class="txt" id="tokIn" placeholder="eyJhbGciOi… oder FR1:…">
+  <label class="f" for="tokIn">API-Lesezugriffstoken oder Geräte-Code</label><input class="txt" id="tokIn" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="eyJhbGciOi… oder FR1:…">
   <div class="actions"><button class="btn" id="tokSave">Speichern</button></div>
   <p class="help">Schon auf einem anderen Gerät eingerichtet? Dann dort unter Einstellungen den Geräte-Code kopieren und hier einfügen.</p>
   <p class="err" id="tokErr"></p></div>`;
@@ -295,7 +295,7 @@ function bindSetup() {
   $('#tokSave').onclick = async () => {
     const v = $('#tokIn').value.trim();
     if (!v) { $('#tokErr').textContent = 'Bitte zuerst den Token oder Geräte-Code ins Feld einfügen.'; return; }
-    if (v.startsWith('FR1:')) return importCode(v);
+    if (/^fr1:/i.test(v)) return importCode(v);
     S.readToken = v;
     try { await tmdb('/3/configuration'); store.set('readToken', v); toast('Schlüssel gespeichert'); render(); }
     catch (e) { S.readToken = ''; $('#tokErr').textContent = 'Das hat nicht geklappt: ' + e.message + '. Ist es der lange Lesezugriffstoken, nicht der kurze API-Schlüssel?'; }
@@ -558,7 +558,7 @@ function openNewList() {
 function deviceCode() { return 'FR1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ r: S.readToken, a: S.access, s: S.services, o: S.omdbKey })))); }
 function importCode(code) {
   try {
-    const d = JSON.parse(decodeURIComponent(escape(atob(code.trim().slice(4)))));
+    const d = JSON.parse(decodeURIComponent(escape(atob(code.trim().slice(4).replace(/\s/g, '')))));
     S.readToken = d.r || ''; S.access = d.a || null; S.services = d.s || DEFAULT_SERVICES; S.omdbKey = d.o || ''; store.set('omdbKey', S.omdbKey);
     store.set('readToken', S.readToken); store.set('access', S.access); store.set('services', S.services);
     closeSheet(); toast('Gerät eingerichtet'); boot();
@@ -570,13 +570,13 @@ async function openSettings() {
   sheet(`<div class="sheet-head"><h2>Einstellungen</h2>${closeBtn}</div>
     <h3>Meine Streamingdienste</h3><p class="help">Diese Dienste werden grün markiert und zuerst gezeigt.</p><div class="svc" id="svc"><p class="help">Lade …</p></div>
     <hr><h3>IMDb-Bewertung</h3><p class="help">Für die IMDb-Bewertung brauchst du einen kostenlosen Schlüssel von <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com</a> (Typ „FREE“, kommt per E-Mail und muss dort per Link aktiviert werden).</p>
-    <div class="row"><input class="txt" id="omdbIn" placeholder="OMDb-Schlüssel, z. B. a1b2c3d4" value="${esc(S.omdbKey)}" style="flex:1 1 200px"><button class="btn ghost" id="omdbSave">Speichern</button></div>
+    <div class="row"><input class="txt" id="omdbIn" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="OMDb-Schlüssel, z. B. a1b2c3d4" value="${esc(S.omdbKey)}" style="flex:1 1 200px"><button class="btn ghost" id="omdbSave">Speichern</button></div>
     <p class="help" id="omdbMsg"></p>
     <hr><h3>Konto & Listen</h3>${conn}
     <hr><h3>Auf anderem Gerät nutzen</h3><p class="help">Kopiere diesen Code und füge ihn auf dem anderen Gerät beim Einrichten ein, etwa im iPhone nach „Zum Home-Bildschirm“. Er enthält deinen Zugang, gib ihn nicht weiter.</p>
     <textarea id="code" readonly>${S.readToken ? esc(deviceCode()) : ''}</textarea>
     <div class="row" style="margin-top:8px"><button class="btn ghost" id="cp" ${S.readToken ? '' : 'disabled'}>Code kopieren</button></div>
-    <label class="f" for="codeIn">Code von einem anderen Gerät einfügen</label><input class="txt" id="codeIn" placeholder="FR1:…"><div class="row" style="margin-top:8px"><button class="btn ghost" id="ci">Übernehmen</button></div>
+    <label class="f" for="codeIn">Code von einem anderen Gerät einfügen</label><input class="txt" id="codeIn" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="FR1:…"><div class="row" style="margin-top:8px"><button class="btn ghost" id="ci">Übernehmen</button></div>
     <hr><div class="row"><button class="btn ghost" id="reset">Schlüssel auf diesem Gerät löschen</button></div>
     <p class="help">Daten von TMDB, Streaming-Infos von JustWatch. Diese App nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert.</p>`);
   $('#cp').onclick = async () => { try { await navigator.clipboard.writeText($('#code').value); toast('Code kopiert'); } catch { $('#code').select(); toast('Bitte manuell kopieren'); } };
