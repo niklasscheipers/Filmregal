@@ -75,6 +75,9 @@ a{color:var(--red)}
 #listBox h3{margin-top:4px}
 #listBox{margin:16px 0 4px}
 .more{margin-top:22px}
+.imdb{position:absolute;top:6px;right:6px;background:#f5c518;color:#000;font:700 12px Inter,sans-serif;padding:2px 6px;border-radius:6px}
+.imdbline{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;margin:0 0 8px;color:var(--ink);text-decoration:none}
+.imdbline b{background:#f5c518;color:#000;padding:1px 5px;border-radius:4px;font-size:12px}
 .chip.tip{border-color:var(--green);color:var(--green)}
 .chip.tip[aria-pressed=true]{background:var(--green);border-color:var(--green);color:var(--bg)}
 .tipbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px}
@@ -151,6 +154,7 @@ const S = {
   readToken: store.get('readToken', ''),
   access: store.get('access', null), // {token, account}
   services: store.get('services', DEFAULT_SERVICES),
+  omdbKey: store.get('omdbKey', ''), imdbCache: store.get('imdbCache', {}),
   lists: [], current: store.get('current', null), items: [],
   type: 'all', query: '', view: 'list', tips: null, tipsOnlyMine: store.get('tipsOnlyMine', true), results: [], provCache: {}, allProviders: null
 };
@@ -193,12 +197,34 @@ function logosHTML(de) {
   return flat.slice(0, 6).map(p => `<img src="${IMG}w92${esc(p.logo_path)}" alt="${esc(p.provider_name)}" title="${esc(p.provider_name)}" class="${S.services.includes(p.provider_id) ? 'mine' : ''}" loading="lazy">`).join('');
 }
 
+// ---------- IMDb ----------
+const imdbMem = {};
+function imdb(type, id) {
+  const k = type + id;
+  if (imdbMem[k]) return imdbMem[k];
+  imdbMem[k] = (async () => {
+    const c = S.imdbCache[k];
+    if (c && (c.r || Date.now() - c.t < 864e5) && Date.now() - c.t < 7 * 864e5) return c;
+    const ex = await tmdb(`/3/${type}/${id}/external_ids`).catch(() => ({}));
+    const out = { id: ex.imdb_id || null, r: null, v: null, t: Date.now() };
+    if (out.id && S.omdbKey) {
+      try {
+        const r = await fetch(`https://www.omdbapi.com/?i=${encodeURIComponent(out.id)}&apikey=${encodeURIComponent(S.omdbKey)}`).then(x => x.json());
+        if (r.imdbRating && r.imdbRating !== 'N/A') { out.r = r.imdbRating.replace('.', ','); out.v = (r.imdbVotes || '').replace(/,/g, '.'); }
+      } catch {}
+    }
+    if (S.omdbKey) { S.imdbCache[k] = out; store.set('imdbCache', S.imdbCache); }
+    return out;
+  })();
+  return imdbMem[k];
+}
+
 // ---------- Rendering ----------
 function cardHTML(it, i) {
   const type = typeOf(it);
   const img = it.poster_path ? `<img src="${IMG}w342${esc(it.poster_path)}" alt="" loading="lazy">` : `<div class="ph">${esc(titleOf(it))}</div>`;
   return `<button class="card" data-i="${i}">
-    <div class="poster">${img}<span class="badge">${type === 'tv' ? 'Serie' : 'Film'}</span></div>
+    <div class="poster">${img}<span class="badge">${type === 'tv' ? 'Serie' : 'Film'}</span><span data-imdb="${type}-${it.id}"></span></div>
     <div class="t">${esc(titleOf(it))}</div><div class="y">${esc(yearOf(it))}</div>
     <div class="logos" data-logos="${type}-${it.id}"></div></button>`;
 }
@@ -211,6 +237,10 @@ function renderGrid(items) {
     const type = typeOf(it), de = await providers(type, it.id);
     const el = document.querySelector(`[data-logos="${type}-${it.id}"]`);
     if (el) el.innerHTML = logosHTML(de);
+    if (!S.omdbKey) return;
+    const im = await imdb(type, it.id);
+    const slot = document.querySelector(`[data-imdb="${type}-${it.id}"]`);
+    if (slot && im.r) { slot.className = 'imdb'; slot.textContent = 'IMDb ' + im.r; }
   });
   return true;
 }
@@ -438,9 +468,14 @@ async function openDetail(it) {
   sheet(`<div class="sheet-head"><h2>${esc(titleOf(it))}</h2>${closeBtn}</div>
     <div class="detail"><div class="poster">${img}</div><div>
       <p class="meta">${type === 'tv' ? 'Serie' : 'Film'}${yearOf(it) ? ' · ' + esc(yearOf(it)) : ''}${it.vote_average ? ' · ★ ' + esc(it.vote_average.toFixed(1)) : ''}</p>
+      <div id="imdbBox"></div>
       <p class="ov">${esc(it.overview || 'Keine Beschreibung vorhanden.')}</p></div></div>
     <div id="listBox"></div>
     <div id="provBox"><p class="help">Lade Streaming-Infos …</p></div>`);
+  imdb(type, it.id).then(im => {
+    const b = $('#imdbBox'); if (!b || !im.id) return;
+    b.innerHTML = `<a class="imdbline" href="https://www.imdb.com/title/${esc(im.id)}/" target="_blank" rel="noopener"><b>IMDb</b>${im.r ? '★ ' + esc(im.r) + ' / 10' + (im.v ? ' · ' + esc(im.v) + ' Stimmen' : '') : 'Bei IMDb ansehen'}</a>`;
+  });
   const de = await providers(type, it.id);
   const group = (title, arr) => {
     arr = uniq(arr || []); if (!arr.length) return '';
@@ -487,11 +522,11 @@ function openNewList() {
     } catch (err) { toast('Anlegen fehlgeschlagen: ' + err.message); }
   };
 }
-function deviceCode() { return 'FR1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ r: S.readToken, a: S.access, s: S.services })))); }
+function deviceCode() { return 'FR1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ r: S.readToken, a: S.access, s: S.services, o: S.omdbKey })))); }
 function importCode(code) {
   try {
     const d = JSON.parse(decodeURIComponent(escape(atob(code.trim().slice(4)))));
-    S.readToken = d.r || ''; S.access = d.a || null; S.services = d.s || DEFAULT_SERVICES;
+    S.readToken = d.r || ''; S.access = d.a || null; S.services = d.s || DEFAULT_SERVICES; S.omdbKey = d.o || ''; store.set('omdbKey', S.omdbKey);
     store.set('readToken', S.readToken); store.set('access', S.access); store.set('services', S.services);
     closeSheet(); toast('Gerät eingerichtet'); boot();
   } catch { toast('Der Code ist ungültig'); }
@@ -501,6 +536,9 @@ async function openSettings() {
     : `<p class="help">Verbinde dein TMDB-Konto, damit deine Listen auf allen Geräten gleich sind.</p><div class="row"><button class="btn" id="li" ${S.readToken ? '' : 'disabled'}>Konto verbinden</button></div>`;
   sheet(`<div class="sheet-head"><h2>Einstellungen</h2>${closeBtn}</div>
     <h3>Meine Streamingdienste</h3><p class="help">Diese Dienste werden grün markiert und zuerst gezeigt.</p><div class="svc" id="svc"><p class="help">Lade …</p></div>
+    <hr><h3>IMDb-Bewertung</h3><p class="help">Für die IMDb-Bewertung brauchst du einen kostenlosen Schlüssel von <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com</a> (Typ „FREE“, kommt per E-Mail und muss dort per Link aktiviert werden).</p>
+    <div class="row"><input class="txt" id="omdbIn" placeholder="OMDb-Schlüssel, z. B. a1b2c3d4" value="${esc(S.omdbKey)}" style="flex:1 1 200px"><button class="btn ghost" id="omdbSave">Speichern</button></div>
+    <p class="help" id="omdbMsg"></p>
     <hr><h3>Konto & Listen</h3>${conn}
     <hr><h3>Auf anderem Gerät nutzen</h3><p class="help">Kopiere diesen Code und füge ihn auf dem anderen Gerät beim Einrichten ein, etwa im iPhone nach „Zum Home-Bildschirm“. Er enthält deinen Zugang, gib ihn nicht weiter.</p>
     <textarea id="code" readonly>${S.readToken ? esc(deviceCode()) : ''}</textarea>
@@ -510,6 +548,18 @@ async function openSettings() {
     <p class="help">Daten von TMDB, Streaming-Infos von JustWatch. Diese App nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert.</p>`);
   $('#cp').onclick = async () => { try { await navigator.clipboard.writeText($('#code').value); toast('Code kopiert'); } catch { $('#code').select(); toast('Bitte manuell kopieren'); } };
   $('#ci').onclick = () => importCode($('#codeIn').value);
+  $('#omdbSave').onclick = async () => {
+    const v = $('#omdbIn').value.trim(); const msg = $('#omdbMsg');
+    if (!v) { S.omdbKey = ''; store.set('omdbKey', ''); msg.textContent = 'Entfernt.'; return; }
+    msg.textContent = 'Prüfe …';
+    try {
+      const r = await fetch(`https://www.omdbapi.com/?i=tt0133093&apikey=${encodeURIComponent(v)}`).then(x => x.json());
+      if (r.Response === 'False') throw new Error(r.Error || 'ungültig');
+      S.omdbKey = v; store.set('omdbKey', v); S.imdbCache = {}; store.set('imdbCache', {});
+      Object.keys(imdbMem).forEach(k => delete imdbMem[k]);
+      msg.innerHTML = '<span class="ok">Gespeichert, IMDb-Bewertungen sind an.</span>'; render();
+    } catch (e) { msg.innerHTML = '<span class="err">Schlüssel funktioniert nicht: ' + esc(e.message) + '. Hast du ihn per E-Mail-Link aktiviert?</span>'; }
+  };
   $('#reset').onclick = () => { ['readToken', 'access', 'current'].forEach(store.del); S.readToken = ''; S.access = null; S.lists = []; closeSheet(); render(); };
   if ($('#li')) $('#li').onclick = login;
   if ($('#lo')) $('#lo').onclick = () => { store.del('access'); S.access = null; S.lists = []; closeSheet(); render(); };
