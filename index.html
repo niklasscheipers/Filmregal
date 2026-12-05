@@ -178,6 +178,7 @@ hr{border:0;border-top:.5px solid var(--line);margin:22px 0}
 .card{position:relative}
 .card.gone{animation:gone .3s ease forwards}
 @keyframes gone{to{opacity:0;transform:scale(.9)}}
+.why{font-size:12px;color:var(--accent);font-weight:600;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .taste{display:flex;flex-wrap:wrap;gap:6px;margin:-6px 0 16px}
 .taste .pill.up{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
 .taste .pill.down{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent)}
@@ -305,7 +306,7 @@ function cardHTML(it, i) {
   return `<button class="card" data-i="${i}">
     <div class="poster">${nope}${img}<span data-imdb="${type}-${it.id}"></span>${it.account_rating?.value ? `<span class="mine-r">Ich: ${esc(Math.round(it.account_rating.value))}</span>` : ''}</div>
     <div class="t">${esc(titleOf(it))}</div><div class="y">${type === 'tv' ? 'Serie' : 'Film'}${yearOf(it) ? ' · ' + esc(yearOf(it)) : ''}</div>
-    <div class="logos" data-logos="${type}-${it.id}"></div></button>`;
+    ${S.view === 'tips' && !S.query && it._why ? `<div class="why">${esc(it._why)}</div>` : ''}<div class="logos" data-logos="${type}-${it.id}"></div></button>`;
 }
 function renderGrid(items) {
   const shown = items.filter(it => S.type === 'all' || typeOf(it) === S.type);
@@ -522,31 +523,99 @@ async function qualityCheck(items) {
   return items.filter(it => keep.has(it));
 }
 const notList = () => S.lists.find(l => /nicht interessiert/i.test(l.name)) || null;
-let GENRES = null;
-async function genreNames() {
-  if (GENRES) return GENRES;
-  const [m, t] = await Promise.all([tmdb('/3/genre/movie/list?language=de-DE').catch(() => ({})), tmdb('/3/genre/tv/list?language=de-DE').catch(() => ({}))]);
-  GENRES = {}; [...(m.genres || []), ...(t.genres || [])].forEach(g => { GENRES[g.id] = g.name.split(' & ')[0]; });
-  return GENRES;
+// ---------- Geschmacksprofil ----------
+// Jeder Titel wird in Merkmale zerlegt: Genres, Stichworte/Themen, Regie/Serienmacher, Besetzung,
+// Studios, Sprache, Jahrzehnt, Film/Serie, Länge, Bekanntheit, Kritikerniveau.
+// Bewertungen (gut +, schlecht −), Ablehnungen (−) und die Merkliste (leicht +) formen daraus ein Profil.
+const CAT = { g: 1.0, k: 1.3, d: 1.3, p: 0.8, c: 0.5, l: 0.5, e: 0.4, t: 0.4, r: 0.3, m: 0.4, q: 0.5 };
+const CATNAME = { g: '', k: '', d: 'Regie: ', p: 'mit ', c: '', l: 'Sprache: ', e: '', t: '', r: '' };
+const LANG = { en: 'Englisch', de: 'Deutsch', fr: 'Französisch', es: 'Spanisch', it: 'Italienisch', ja: 'Japanisch', ko: 'Koreanisch', da: 'Dänisch', sv: 'Schwedisch', no: 'Norwegisch', hi: 'Hindi', zh: 'Chinesisch', pt: 'Portugiesisch', tr: 'Türkisch', pl: 'Polnisch', nl: 'Niederländisch' };
+const featMem = {};
+let featStore = store.get('feat', {});
+let tokName = store.get('tokName', {});
+let featDirty = false;
+function saveFeat() {
+  if (!featDirty) return; featDirty = false;
+  const keys = Object.keys(featStore); if (keys.length > 600) keys.slice(0, keys.length - 600).forEach(k => delete featStore[k]);
+  store.set('feat', featStore); store.set('tokName', tokName);
 }
-// Geschmack: Genre-Gewichte aus Bewertungen (gut +, schlecht −) und Ablehnungen (−)
-function buildTaste(rated, nope) {
+function features(it) {
+  const key = keyOf(it);
+  if (featStore[key]) return Promise.resolve(featStore[key]);
+  if (featMem[key]) return featMem[key];
+  const type = typeOf(it);
+  featMem[key] = tmdb(`/3/${type}/${it.id}?language=de-DE&append_to_response=keywords,credits`).then(d => {
+    const f = [];
+    const add = (tok, name) => { f.push(tok); if (name && !tokName[tok]) tokName[tok] = name; };
+    (d.genres || []).forEach(g => add('g' + g.id, g.name.split(' & ')[0]));
+    ((d.keywords && (d.keywords.keywords || d.keywords.results)) || []).slice(0, 12).forEach(k => add('k' + k.id, k.name));
+    (d.credits?.crew || []).filter(c => c.job === 'Director').slice(0, 2).forEach(c => add('d' + c.id, c.name));
+    (d.created_by || []).slice(0, 2).forEach(c => add('d' + c.id, c.name));
+    (d.credits?.cast || []).slice(0, 5).forEach(c => add('p' + c.id, c.name));
+    (d.production_companies || []).slice(0, 3).forEach(c => add('c' + c.id, c.name));
+    if (d.original_language) add('l' + d.original_language, LANG[d.original_language] || d.original_language.toUpperCase());
+    const y = parseInt((d.release_date || d.first_air_date || '').slice(0, 4));
+    if (y) add('e' + Math.floor(y / 10) * 10, `${Math.floor(y / 10) * 10}er`);
+    add('t' + type, type === 'tv' ? 'Serien' : 'Filme');
+    const rt = d.runtime || (d.episode_run_time || [])[0];
+    if (rt) add('r' + (type === 'tv' ? (rt <= 35 ? 'kurz' : 'lang') : rt < 100 ? 'kurz' : rt > 140 ? 'lang' : 'mittel'), type === 'tv' ? (rt <= 35 ? 'kurze Folgen' : 'lange Folgen') : rt < 100 ? 'kurze Filme' : rt > 140 ? 'lange Filme' : 'normale Länge');
+    const pop = d.vote_count || 0; add('m' + (pop > 8000 ? 'hit' : pop > 1500 ? 'mid' : 'nische'), pop > 8000 ? 'große Hits' : pop > 1500 ? 'bekannte Titel' : 'Geheimtipps');
+    const va = d.vote_average || 0; add('q' + (va >= 7.8 ? 'top' : va >= 7 ? 'gut' : 'ok'), va >= 7.8 ? 'Kritikerlieblinge' : va >= 7 ? 'gut bewertet' : 'solide');
+    featStore[key] = f; featDirty = true;
+    return f;
+  }).catch(() => (it.genre_ids || []).map(g => 'g' + g));
+  return featMem[key];
+}
+async function featuresAll(items, label) {
+  let next = 0, done = 0;
+  const worker = async () => { while (next < items.length) { const it = items[next++]; await features(it); if (label && S.view === 'tips') setStatus(`${label} … ${++done} von ${items.length}`); } };
+  await Promise.all(Array.from({ length: 8 }, worker));
+  saveFeat();
+}
+function buildProfile(signals) {
   const sum = {}, cnt = {};
-  const add = (it, w) => (it.genre_ids || []).forEach(g => { sum[g] = (sum[g] || 0) + w; cnt[g] = (cnt[g] || 0) + 1; });
-  rated.forEach(r => add(r, ((r.account_rating?.value || 6) - 6) / 4));
-  nope.forEach(r => add(r, -0.6));
-  const w = {}; Object.keys(sum).forEach(g => { w[g] = sum[g] / (cnt[g] + 2); });
+  signals.forEach(({ it, v }) => {
+    const f = featStore[keyOf(it)] || (it.genre_ids || []).map(g => 'g' + g);
+    f.forEach(t => { sum[t] = (sum[t] || 0) + v; cnt[t] = (cnt[t] || 0) + 1; });
+  });
+  const w = {}; Object.keys(sum).forEach(t => { w[t] = sum[t] / (cnt[t] + 1.5); });
   return w;
 }
-function tasteFactor(it, w) {
-  const g = (it.genre_ids || []).map(x => w[x]).filter(v => v !== undefined);
-  if (!g.length) return 1;
-  return Math.exp(1.4 * g.reduce((a, b) => a + b, 0) / g.length);
+function affinity(f, w) {
+  const by = {};
+  f.forEach(t => { if (w[t] === undefined) return; const c = t[0]; (by[c] = by[c] || []).push(w[t]); });
+  let a = 0, wsum = 0;
+  Object.entries(by).forEach(([c, vals]) => { const m = vals.reduce((x, y) => x + y, 0) / vals.length; const cw = CAT[c] * Math.min(1, 0.5 + vals.length * 0.25); a += cw * m; wsum += cw; });
+  return wsum ? a / Math.sqrt(wsum) : 0;
+}
+function why(f, w) {
+  const best = f.filter(t => w[t] > 0.15 && tokName[t] && 'dpk'.includes(t[0])).sort((a, b) => w[b] * CAT[b[0]] - w[a] * CAT[a[0]])[0];
+  return best ? (CATNAME[best[0]] || '') + tokName[best] : '';
+}
+// grobe Vorauswahl nur über Genres (ohne Zusatzabfragen)
+function quickFactor(it, w) {
+  const g = (it.genre_ids || []).map(x => w['g' + x]).filter(v => v !== undefined);
+  return g.length ? Math.exp(1.2 * g.reduce((a, b) => a + b, 0) / g.length) : 1;
+}
+async function rankByTaste(T, cands) {
+  // Vorauswahl, dann volle Merkmale laden und fein sortieren
+  const pre = cands.sort((a, b) => b.s * quickFactor(b.it, T.taste) - a.s * quickFactor(a.it, T.taste)).slice(0, 30);
+  await featuresAll(pre.map(x => x.it), 'Gleiche mit deinem Geschmack ab');
+  return pre.map(x => {
+    const f = featStore[keyOf(x.it)] || [];
+    const aff = affinity(f, T.taste);
+    x.it._why = x.from ? `Weil dir „${x.from}“ gefiel` : why(f, T.taste);
+    if (!x.from) { const w2 = why(f, T.taste); if (w2) x.it._why = w2; }
+    return { it: x.it, aff, s: x.s * Math.exp(1.6 * aff) * (0.85 + Math.random() * 0.3) };
+  }).filter(x => x.aff > -0.35).sort((a, b) => b.s - a.s).map(x => x.it);
 }
 async function dismiss(it) {
   if (!it) return;
   const k = keyOf(it);
-  if (S.tips) { S.tips.items = S.tips.items.filter(x => keyOf(x) !== k); S.tips.seen.add(k); (it.genre_ids || []).forEach(g => { S.tips.taste[g] = (S.tips.taste[g] || 0) - 0.15; }); }
+  if (S.tips) {
+    S.tips.items = S.tips.items.filter(x => keyOf(x) !== k); S.tips.seen.add(k);
+    const f = await features(it); f.forEach(t => { S.tips.taste[t] = (S.tips.taste[t] || 0) - 0.12; });
+  }
   toast('Wird nicht mehr empfohlen');
   setTimeout(() => { if (S.view === 'tips' && !S.query) render(); }, 280);
   try { const l = await ensureList(notList, 'Nicht interessiert'); await addTo(l.id, it); } catch (e) { toast('Konnte nicht gespeichert werden: ' + e.message); }
@@ -562,23 +631,25 @@ async function tipBatch(T) {
       (j.results || []).forEach((r, ri) => {
         r.media_type = r.media_type || t;
         const k = keyOf(r); if (T.seen.has(k)) return;
-        const cur = score.get(k) || { it: r, s: 0 };
-        cur.s += w * (1 + (20 - Math.min(ri, 19)) / 20); score.set(k, cur);
+        const cur = score.get(k) || { it: r, s: 0, best: 0 };
+        const add = w * (1 + (20 - Math.min(ri, 19)) / 20);
+        cur.s += add;
+        if (!sd.bad && sd.account_rating?.value && add > cur.best) { cur.best = add; cur.from = titleOf(sd); }
+        score.set(k, cur);
       });
     }));
   }
-  let batch = [...score.values()].filter(x => x.s > 0 && x.it.poster_path && (x.it.vote_count || 0) >= 150 && (x.it.vote_average || 0) >= 6.2)
-    .map(x => ({ ...x, s: x.s * tasteFactor(x.it, T.taste) * (0.8 + Math.random() * 0.4) })).filter(x => tasteFactor(x.it, T.taste) > 0.55)
-    .sort((a, b) => b.s - a.s).map(x => x.it).slice(0, 24);
+  const cands = [...score.values()].filter(x => x.s > 0 && x.it.poster_path && (x.it.vote_count || 0) >= 150 && (x.it.vote_average || 0) >= 6.2);
+  let batch = (await rankByTaste(T, cands)).slice(0, 20);
   if (!seeds.some(x => !x.bad) || batch.length < 6) {
-    if (!seeds.length) T.basis = T.liked ? 'deinen Lieblingen und Diensten' : 'deinen Diensten';
+    if (!seeds.length) T.basis = T.liked ? 'deinem Geschmacksprofil' : 'deinen Diensten';
     T.dpage = (T.dpage || Math.floor(Math.random() * 3)) + 1;
     const q = `language=de-DE&watch_region=DE&with_watch_providers=${S.services.join('|')}&with_watch_monetization_types=flatrate&sort_by=popularity.desc&vote_count.gte=300&vote_average.gte=${MIN_RATING}&page=${T.dpage}`;
     const [m, t] = await Promise.all([tmdb('/3/discover/movie?' + q).catch(() => ({})), tmdb('/3/discover/tv?' + q).catch(() => ({}))]);
-    const extra = shuffle([...(m.results || []).map(r => ({ ...r, media_type: 'movie' })), ...(t.results || []).map(r => ({ ...r, media_type: 'tv' }))]
-      .filter(r => r.poster_path && !T.seen.has(keyOf(r)) && !batch.some(x => keyOf(x) === keyOf(r)) && tasteFactor(r, T.taste) > 0.6))
-      .map(r => ({ r, s: tasteFactor(r, T.taste) * (0.7 + Math.random() * 0.6) })).sort((a, b) => b.s - a.s).map(x => x.r);
-    batch = batch.concat(extra);
+    const extraC = [...(m.results || []).map(r => ({ ...r, media_type: 'movie' })), ...(t.results || []).map(r => ({ ...r, media_type: 'tv' }))]
+      .filter(r => r.poster_path && !T.seen.has(keyOf(r)) && !batch.some(x => keyOf(x) === keyOf(r))).map(r => ({ it: r, s: 1 }));
+    const extra = T.signals ? await rankByTaste(T, extraC) : shuffle(extraC.map(x => x.it));
+    batch = batch.concat(extra.slice(0, 16));
     if (!extra.length && !T.seedPool.length && T.dpage > 8) T.end = true;
   }
   batch.forEach(it => T.seen.add(keyOf(it)));
@@ -597,7 +668,6 @@ async function loadTips() {
     ]);
     const mine = perList.flat();
     const liked = rated.filter(r => (r.account_rating?.value || 0) >= 7);
-    // Lieblinge zuerst (zufällig gemischt, höher bewertete öfter), danach Merkliste als Ergänzung
     const weighted = shuffle(liked).sort((a, b) => (b.account_rating.value + Math.random() * 3) - (a.account_rating.value + Math.random() * 3));
     const wl = wishList(), nl = notList();
     const wish = shuffle(wl ? perList[S.lists.indexOf(wl)] || [] : []);
@@ -605,9 +675,15 @@ async function loadTips() {
     const disliked = shuffle(rated.filter(r => (r.account_rating?.value || 10) <= 4)).slice(0, 4).map(r => ({ ...r, bad: true }));
     const seedPool = weighted.concat(liked.length >= 4 ? wish.slice(0, 4) : wish);
     const seen = new Set([...mine.map(keyOf), ...rated.map(keyOf), ...store.get('shownTips', [])]);
-    const taste = buildTaste(rated, nope);
-    const T = { items: [], basis: liked.length ? 'deinen Bewertungen' : 'deinen Listen', liked: liked.length, limit: 12, seedPool, badPool: disliked, seen, taste, signals: rated.length + nope.length };
-    genreNames().catch(() => {});
+    // Profil aus allen Signalen (beim ersten Mal werden die Merkmale geladen, danach gespeichert)
+    const signals = [
+      ...rated.slice(0, 120).map(r => ({ it: r, v: ((r.account_rating?.value || 6) - 6) / 4 })),
+      ...nope.slice(-80).map(r => ({ it: r, v: -0.6 })),
+      ...wish.slice(0, 30).map(r => ({ it: r, v: 0.25 }))
+    ];
+    await featuresAll(signals.map(x => x.it), 'Lerne deinen Geschmack');
+    const taste = buildProfile(signals);
+    const T = { items: [], basis: liked.length ? 'deinem Geschmacksprofil' : 'deinen Listen', liked: liked.length, limit: 12, seedPool, badPool: disliked, seen, taste, signals: signals.length };
     let guard = 0;
     while (T.items.length < 12 && !T.end && guard++ < 4) await tipBatch(T);
     if (!T.items.length && store.get('shownTips', []).length) { store.set('shownTips', []); return loadTips(); }
@@ -645,12 +721,12 @@ async function renderTips() {
   const bar = document.createElement('div'); bar.className = 'toolbar';
   bar.innerHTML = `<button class="btn" id="tipRefresh"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>Neue Vorschläge</button><label class="sw"><input type="checkbox" id="onlyMine" ${S.tipsOnlyMine ? 'checked' : ''}>Nur meine Dienste</label>`;
   $('#view').prepend(bar);
-  if (GENRES && S.tips.signals) {
-    const ent = Object.entries(S.tips.taste).filter(([g]) => GENRES[g]).sort((a, b) => b[1] - a[1]);
-    const up = ent.filter(e => e[1] > 0.08).slice(0, 3), down = ent.filter(e => e[1] < -0.08).slice(-3).reverse();
+  if (S.tips.signals) {
+    const ent = Object.entries(S.tips.taste).filter(([t]) => tokName[t] && 'gkdpl'.includes(t[0])).map(([t, v]) => [t, v * CAT[t[0]]]).sort((a, b) => b[1] - a[1]);
+    const up = ent.filter(e => e[1] > 0.12).slice(0, 5), down = ent.filter(e => e[1] < -0.12).slice(-3).reverse();
     if (up.length || down.length) {
       const t = document.createElement('div'); t.className = 'taste';
-      t.innerHTML = `<span class="pill">Dein Geschmack</span>` + up.map(([g]) => `<span class="pill up">+ ${esc(GENRES[g])}</span>`).join('') + down.map(([g]) => `<span class="pill down">− ${esc(GENRES[g])}</span>`).join('');
+      t.innerHTML = `<span class="pill">Dein Geschmack</span>` + up.map(([g]) => `<span class="pill up">+ ${esc((CATNAME[g[0]] || '') + tokName[g])}</span>`).join('') + down.map(([g]) => `<span class="pill down">− ${esc((CATNAME[g[0]] || '') + tokName[g])}</span>`).join('');
       bar.after(t);
     }
   }
