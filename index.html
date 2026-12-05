@@ -267,7 +267,7 @@ function renderChips() {
     + `<button class="chip" id="newList">+ Neue Liste</button>`;
   el.querySelectorAll('.chip[data-id]').forEach(b => b.onclick = () => { S.view = 'list'; store.set('view', 'list'); S.current = b.dataset.id; store.set('current', S.current); $('#q').value = ''; S.query = ''; loadList(); });
   $('#newList').onclick = openNewList;
-  el.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { S.view = b.dataset.view; store.set('view', S.view); $('#q').value = ''; S.query = ''; renderChips(); render(); });
+  el.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { if (b.dataset.view === 'tips') S.tips = null; S.view = b.dataset.view; store.set('view', S.view); $('#q').value = ''; S.query = ''; renderChips(); render(); });
 }
 function setStatus(t) { $('#status').textContent = t; }
 function render() {
@@ -424,46 +424,77 @@ async function checkProviders(items) {
   const worker = async () => { while (next < items.length) { const it = items[next++]; await providers(typeOf(it), it.id); if (S.view === 'tips') setStatus(`Prüfe Streaming-Dienste … ${++done} von ${items.length}`); } };
   await Promise.all(Array.from({ length: 6 }, worker));
 }
+const MIN_RATING = 6.5;
+const shuffle = arr => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const imdbNum = im => im && im.r ? parseFloat(String(im.r).replace(',', '.')) : null;
+async function qualityCheck(items) {
+  // Streaming-Infos + IMDb-Prüfung, 6 parallel
+  const keep = new Set(); let done = 0, next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const it = items[next++];
+      const [, im] = await Promise.all([providers(typeOf(it), it.id), S.omdbKey ? imdb(typeOf(it), it.id) : null]);
+      const r = imdbNum(im);
+      if (S.omdbKey ? (r != null ? r >= MIN_RATING : (it.vote_average || 0) >= 7) : (it.vote_average || 0) >= MIN_RATING) keep.add(it);
+      if (S.view === 'tips') setStatus(`Prüfe Bewertungen und Dienste … ${++done} von ${items.length}`);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  return items.filter(it => keep.has(it));
+}
 async function tipBatch(T) {
   const score = new Map();
-  if (T.seeds.length && T.page <= 3) {
-    await Promise.all(T.seeds.map(async sd => {
-      const t = typeOf(sd);
-      const j = await tmdb(`/3/${t}/${sd.id}/recommendations?language=de-DE&page=${T.page}`).catch(() => ({}));
+  const seeds = T.seedPool.splice(0, 6);
+  if (seeds.length) {
+    await Promise.all(seeds.map(async sd => {
+      const t = typeOf(sd), w = sd.account_rating?.value ? sd.account_rating.value / 7 : 0.8;
+      const pg = 1 + Math.floor(Math.random() * 2);
+      const j = await tmdb(`/3/${t}/${sd.id}/recommendations?language=de-DE&page=${pg}`).catch(() => ({}));
       (j.results || []).forEach((r, ri) => {
         r.media_type = r.media_type || t;
         const k = keyOf(r); if (T.seen.has(k)) return;
         const cur = score.get(k) || { it: r, s: 0 };
-        cur.s += 1 + (20 - Math.min(ri, 19)) / 20; score.set(k, cur);
+        cur.s += w * (1 + (20 - Math.min(ri, 19)) / 20); score.set(k, cur);
       });
     }));
   }
-  let batch = [...score.values()].filter(x => x.it.poster_path && (x.it.vote_count || 0) >= 100)
-    .sort((a, b) => b.s - a.s || (b.it.popularity || 0) - (a.it.popularity || 0)).map(x => x.it);
-  if (batch.length < 12) {
-    if (batch.length === 0 || !T.seeds.length) T.basis = T.seeds.length ? 'deinen Listen und Diensten' : 'deinen Diensten';
-    T.dpage = (T.dpage || 0) + 1;
-    const q = `language=de-DE&watch_region=DE&with_watch_providers=${S.services.join('|')}&with_watch_monetization_types=flatrate&sort_by=popularity.desc&vote_count.gte=200&page=${T.dpage}`;
+  let batch = [...score.values()].filter(x => x.it.poster_path && (x.it.vote_count || 0) >= 150 && (x.it.vote_average || 0) >= 6.2)
+    .map(x => ({ ...x, s: x.s * (0.75 + Math.random() * 0.5) })).sort((a, b) => b.s - a.s).map(x => x.it).slice(0, 24);
+  if (!seeds.length || batch.length < 6) {
+    if (!seeds.length) T.basis = T.liked ? 'deinen Lieblingen und Diensten' : 'deinen Diensten';
+    T.dpage = (T.dpage || Math.floor(Math.random() * 3)) + 1;
+    const q = `language=de-DE&watch_region=DE&with_watch_providers=${S.services.join('|')}&with_watch_monetization_types=flatrate&sort_by=popularity.desc&vote_count.gte=300&vote_average.gte=${MIN_RATING}&page=${T.dpage}`;
     const [m, t] = await Promise.all([tmdb('/3/discover/movie?' + q).catch(() => ({})), tmdb('/3/discover/tv?' + q).catch(() => ({}))]);
-    const extra = [...(m.results || []).map(r => ({ ...r, media_type: 'movie' })), ...(t.results || []).map(r => ({ ...r, media_type: 'tv' }))]
-      .filter(r => r.poster_path && !T.seen.has(keyOf(r)) && !batch.some(x => keyOf(x) === keyOf(r)))
-      .sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+    const extra = shuffle([...(m.results || []).map(r => ({ ...r, media_type: 'movie' })), ...(t.results || []).map(r => ({ ...r, media_type: 'tv' }))]
+      .filter(r => r.poster_path && !T.seen.has(keyOf(r)) && !batch.some(x => keyOf(x) === keyOf(r))));
     batch = batch.concat(extra);
-    if (!extra.length && (T.page > 3 || !T.seeds.length)) T.end = true;
+    if (!extra.length && !T.seedPool.length) T.end = true;
   }
-  T.page++;
   batch.forEach(it => T.seen.add(keyOf(it)));
-  await checkProviders(batch);
-  T.items = T.items.concat(batch);
+  const good = await qualityCheck(batch);
+  T.items = T.items.concat(good);
+  const shown = store.get('shownTips', []).concat(good.map(keyOf)).slice(-400);
+  store.set('shownTips', shown);
 }
 async function loadTips() {
   setStatus('Suche Vorschläge für dich …');
   $('#view').innerHTML = '';
   try {
-    const perList = await Promise.all(S.lists.map(l => listItems(l.id).catch(() => [])));
+    const [perList, rated] = await Promise.all([
+      Promise.all(S.lists.map(l => listItems(l.id).catch(() => []))),
+      fetchRated().catch(() => [])
+    ]);
     const mine = perList.flat();
-    const T = { items: [], basis: 'deinen Listen', limit: 12, page: 1, seeds: mine.slice(0, 8), seen: new Set(mine.map(keyOf)) };
-    await tipBatch(T);
+    const liked = rated.filter(r => (r.account_rating?.value || 0) >= 7);
+    // Lieblinge zuerst (zufällig gemischt, höher bewertete öfter), danach Merkliste als Ergänzung
+    const weighted = shuffle(liked).sort((a, b) => (b.account_rating.value + Math.random() * 3) - (a.account_rating.value + Math.random() * 3));
+    const wish = shuffle(perList[0] || []);
+    const seedPool = weighted.concat(liked.length >= 4 ? wish.slice(0, 4) : wish);
+    const seen = new Set([...mine.map(keyOf), ...rated.map(keyOf), ...store.get('shownTips', [])]);
+    const T = { items: [], basis: liked.length ? 'Titeln, die du mit 7+ bewertet hast' : 'deinen Listen', liked: liked.length, limit: 12, seedPool, seen };
+    let guard = 0;
+    while (T.items.length < 12 && !T.end && guard++ < 4) await tipBatch(T);
+    if (!T.items.length && store.get('shownTips', []).length) { store.set('shownTips', []); return loadTips(); }
     S.tips = T;
   } catch (e) { setStatus('Vorschläge konnten nicht geladen werden: ' + e.message); return; }
   if (S.view === 'tips' && !S.query) render();
@@ -485,7 +516,7 @@ function visibleTips() {
 async function renderTips() {
   if (!S.tips) return loadTips();
   const shown = visibleTips();
-  setStatus(`Passend zu ${S.tips.basis}`);
+  setStatus(`Passend zu ${S.tips.basis} · nur ab ${S.omdbKey ? 'IMDb' : 'TMDB'} 6,5`);
   const ok = renderGrid(shown.slice(0, S.tips.limit));
   if (!ok) $('#view').innerHTML = `<div class="empty"><h2>Gerade keine passenden Vorschläge</h2><p>Setz ein paar Filme oder Serien auf deine Listen${S.tipsOnlyMine ? ' oder zeig auch Titel außerhalb deiner Dienste' : ''}.</p></div>`;
   if (!S.tips.end || shown.length > S.tips.limit) {
@@ -496,7 +527,7 @@ async function renderTips() {
     if (window.IntersectionObserver) { const io = new IntersectionObserver(es => { if (es[0].isIntersecting) { io.disconnect(); m.firstChild.textContent = 'Lade …'; moreTips(); } }, { rootMargin: '400px' }); io.observe(m); }
   }
   const bar = document.createElement('div'); bar.className = 'tipbar';
-  bar.innerHTML = `<label><input type="checkbox" id="onlyMine" ${S.tipsOnlyMine ? 'checked' : ''}>Nur auf meinen Diensten</label><button class="btn ghost" id="tipRefresh">Neu laden</button>`;
+  bar.innerHTML = `<label><input type="checkbox" id="onlyMine" ${S.tipsOnlyMine ? 'checked' : ''}>Nur auf meinen Diensten</label><button class="btn ghost" id="tipRefresh">Neue Vorschläge</button>${S.omdbKey ? '' : '<span class="help" style="margin:0">Für echte IMDb-Werte den OMDb-Schlüssel unter Einstellungen eintragen.</span>'}`;
   $('#view').prepend(bar);
   $('#onlyMine').onchange = e => { S.tipsOnlyMine = e.target.checked; store.set('tipsOnlyMine', S.tipsOnlyMine); render(); };
   $('#tipRefresh').onclick = () => { S.tips = null; loadTips(); };
@@ -537,15 +568,17 @@ async function renderRateBox(it, cur) {
   const del = $('#rateDel');
   if (del) del.onclick = async () => { try { await setRating(it, 0); toast('Bewertung entfernt'); renderRateBox(it, null); } catch (e) { toast('Hat nicht geklappt: ' + e.message); } };
 }
+async function fetchRated() {
+  const get = async kind => { let page = 1, all = [], total = 1; do { const j = await tmdb(`/4/account/${S.access.account}/${kind}/rated?page=${page}&language=de-DE`, { user: true }); all = all.concat((j.results || []).map(r => ({ ...r, media_type: kind }))); total = j.total_pages || 1; page++; } while (page <= total && page <= 5); return all; };
+  const [m, t] = await Promise.all([get('movie'), get('tv')]);
+  S.rated = m.concat(t).sort((a, b) => (b.account_rating?.value || 0) - (a.account_rating?.value || 0));
+  return S.rated;
+}
 async function renderRated() {
   if (!S.access) { setStatus(''); $('#view').innerHTML = '<div class="empty"><h2>Erst Konto verbinden</h2><p>Deine Bewertungen werden in deinem TMDB-Konto gespeichert.</p></div>'; return; }
   if (!S.rated) {
     setStatus('Lade deine Bewertungen …'); $('#view').innerHTML = '';
-    try {
-      const get = async kind => { let page = 1, all = [], total = 1; do { const j = await tmdb(`/4/account/${S.access.account}/${kind}/rated?page=${page}&language=de-DE`, { user: true }); all = all.concat((j.results || []).map(r => ({ ...r, media_type: kind }))); total = j.total_pages || 1; page++; } while (page <= total && page <= 5); return all; };
-      const [m, t] = await Promise.all([get('movie'), get('tv')]);
-      S.rated = m.concat(t).sort((a, b) => (b.account_rating?.value || 0) - (a.account_rating?.value || 0));
-    } catch (e) { setStatus('Bewertungen konnten nicht geladen werden: ' + e.message); return; }
+    try { await fetchRated(); } catch (e) { setStatus('Bewertungen konnten nicht geladen werden: ' + e.message); return; }
     if (S.view !== 'rated' || S.query) return;
   }
   setStatus(`Deine Bewertungen · ${S.rated.length} Titel, beste zuerst`);
