@@ -169,7 +169,7 @@ const S = {
   services: store.get('services', DEFAULT_SERVICES),
   omdbKey: store.get('omdbKey', ''), imdbCache: store.get('imdbCache', {}),
   lists: [], current: store.get('current', null), items: [],
-  type: 'all', query: '', view: store.get('view', 'list'), occ: null, rated: null, tips: null, tipsOnlyMine: store.get('tipsOnlyMine', true), results: [], provCache: {}, allProviders: null
+  type: 'all', query: '', view: store.get('view', 'list'), occ: null, occHideSeen: store.get('occHideSeen', false), watched: null, rated: null, tips: null, tipsOnlyMine: store.get('tipsOnlyMine', true), results: [], provCache: {}, allProviders: null
 };
 
 async function tmdb(path, { method = 'GET', body, user = false } = {}) {
@@ -551,6 +551,7 @@ async function setRating(it, v) {
   const path = `/3/${typeOf(it)}/${it.id}/rating?session_id=${encodeURIComponent(sid)}`;
   if (v) await tmdb(path, { method: 'POST', body: { value: v } }); else await tmdb(path, { method: 'DELETE' });
   S.rated = null;
+  if (S.watched) S.watched.add(keyOf(it));
 }
 async function renderRateBox(it, cur) {
   const box = $('#rateBox'); if (!box) return;
@@ -660,18 +661,28 @@ async function moreOcc() {
   try { await occBatch(S.occ); } finally { occMore = false; }
   render();
 }
+async function loadWatched() {
+  if (S.watched || !S.access) return;
+  const g = S.lists.find(l => /gesehen/i.test(l.name));
+  const [gs, rated] = await Promise.all([g ? listItems(g.id).catch(() => []) : [], S.rated ? S.rated : fetchRated().catch(() => [])]);
+  S.watched = new Set([...gs, ...rated].map(keyOf));
+  if (S.view === 'occ' && !S.query) render();
+}
 function renderOcc() {
+  if (S.occHideSeen && !S.watched) loadWatched();
   setStatus('');
   const O = S.occ;
   const card = document.createElement('div'); card.className = 'occ';
   card.innerHTML = `<h2>Wofür suchst du was?</h2>
     <div class="chips">${OCCASIONS.map(o => `<button class="chip" data-occ="${o.id}" aria-pressed="${O?.preset === o.id}">${esc(o.label)}</button>`).join('')}</div>
     <form id="occForm"><input class="txt" id="occIn" autocapitalize="sentences" placeholder="z. B. Filmabend mit meiner Freundin, eher lustig, nicht zu lang" value="${esc(O && !O.preset ? O.text : '')}"><button class="btn" type="submit">Finden</button></form>
-    <label class="understood" style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="occMine" ${S.tipsOnlyMine ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--green)">Nur auf meinen Diensten</label>
+    <div class="row" style="gap:6px 20px"><label class="understood" style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="occMine" ${S.tipsOnlyMine ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--green)">Nur auf meinen Diensten</label>
+    <label class="understood" style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="occSeen" ${S.occHideSeen ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--green)">Bereits gesehene ausblenden</label></div>
     ${O ? `<p class="understood">${O.q.labels.length ? 'Ich suche: <b>' + esc(O.q.labels.join(' · ')) + '</b>' : 'Dazu habe ich keine Stichworte erkannt, hier die beliebtesten gut bewerteten Titel.'}${O.q.only ? ' · <b>' + (O.q.only === 'tv' ? 'nur Serien' : 'nur Filme') + '</b>' : ''}</p>` : ''}`;
   $('#view').innerHTML = '';
   if (O && !O.loading) {
-    if (!renderGrid(O.items)) $('#view').innerHTML = '<div class="empty"><h2>Nichts Passendes gefunden</h2><p>Versuch es mit anderen Worten oder nimm das Häkchen bei „Nur auf meinen Diensten“ raus.</p></div>';
+    const vis = S.occHideSeen && S.watched ? O.items.filter(it => !S.watched.has(keyOf(it))) : O.items;
+    if (!renderGrid(vis)) $('#view').innerHTML = '<div class="empty"><h2>Nichts Passendes gefunden</h2><p>Versuch es mit anderen Worten oder nimm das Häkchen bei „Nur auf meinen Diensten“ raus.</p></div>';
     if (!O.end) {
       const m = document.createElement('div'); m.className = 'more';
       m.innerHTML = '<button class="btn ghost">Weitere Treffer</button>';
@@ -682,6 +693,7 @@ function renderOcc() {
   $('#view').prepend(card);
   card.querySelectorAll('[data-occ]').forEach(b => b.onclick = () => { const o = OCCASIONS.find(x => x.id === b.dataset.occ); runOcc(presetQuery(o), o.label); S.occ.preset = o.id; render(); });
   $('#occForm').onsubmit = e => { e.preventDefault(); const v = $('#occIn').value.trim(); if (!v) return; $('#occIn').blur(); runOcc(parseWish(v), v); render(); };
+  $('#occSeen').onchange = e => { S.occHideSeen = e.target.checked; store.set('occHideSeen', S.occHideSeen); render(); };
   $('#occMine').onchange = e => { S.tipsOnlyMine = e.target.checked; store.set('tipsOnlyMine', S.tipsOnlyMine); S.tips = null; if (S.occ) { const p = S.occ.preset; runOcc(S.occ.q, S.occ.text); S.occ.preset = p; } render(); };
 }
 
@@ -738,6 +750,7 @@ async function renderListBox(it) {
       else { await addTo(id, it); toast('Zu „' + b.textContent.slice(2) + '“ hinzugefügt'); }
       if (String(id) === String(S.current)) { if (on) S.items = S.items.filter(x => !(x.id === it.id && typeOf(x) === typeOf(it))); else S.items.unshift({ ...it, media_type: typeOf(it) }); }
       if (S.tips) S.tips.items = S.tips.items.filter(x => keyOf(x) !== keyOf(it));
+      S.watched = null;
       renderChips(); if (!S.query) render();
       renderListBox(it);
     } catch (e) { toast('Hat nicht geklappt: ' + e.message); b.disabled = false; }
