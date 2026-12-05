@@ -814,6 +814,7 @@ async function renderActions(it, opts = {}) {
   }
   const wish = wishList(), seen = seenList();
   const inWish = !!(wish && st[wish.id]), inSeen = !!(seen && st[seen.id]) || !!cur;
+  if (cur && seen && !st[seen.id]) { st = { ...st, [seen.id]: true }; addTo(seen.id, it).catch(() => {}); }
   const others = S.lists.filter(l => l !== wish && l !== seen);
   const extra = others.length ? `<details class="ml"><summary>Weitere Listen</summary><div class="chips">${others.map(l => `<button class="chip" data-l="${esc(l.id)}" aria-pressed="${!!st[l.id]}">${st[l.id] ? '✓ ' : '+ '}${esc(l.name)}</button>`).join('')}</div></details>` : '';
 
@@ -940,11 +941,24 @@ async function openSettings() {
 }
 $('#btnSettings').onclick = openSettings;
 
+async function syncSeen() {
+  // Bewertete Titel automatisch auf „Gesehen“ setzen
+  try {
+    const sl = await ensureList(seenList, 'Gesehen'); if (!sl) return;
+    const [inList, rated] = await Promise.all([listItems(sl.id), fetchRated()]);
+    const have = new Set(inList.map(keyOf));
+    const missing = rated.filter(r => !have.has(keyOf(r)));
+    for (let i = 0; i < missing.length; i += 20) {
+      await tmdb(`/4/list/${sl.id}/items`, { method: 'POST', user: true, body: { items: missing.slice(i, i + 20).map(r => ({ media_type: typeOf(r), media_id: r.id })) } });
+    }
+    if (missing.length) { sl.number_of_items = (sl.number_of_items || 0) + missing.length; S.watched = null; if (S.view === 'list' && String(S.current) === String(sl.id) && !S.query) loadList(); else renderChips(); }
+  } catch {}
+}
 async function boot() {
   render();
   if (!S.readToken) return;
   await finishLogin();
-  if (S.access) { await loadLists(); await loadList(); } else render();
+  if (S.access) { await loadLists(); if (S.view === 'list') await loadList(); else render(); syncSeen(); } else render();
 }
 boot();
 }
