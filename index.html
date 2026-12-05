@@ -79,6 +79,19 @@ a{color:var(--red)}
 .imdbline{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;margin:0 0 8px;color:var(--ink);text-decoration:none}
 .imdbline b{background:#f5c518;color:#000;padding:1px 5px;border-radius:4px;font-size:12px}
 .chip.tip{border-color:var(--green);color:var(--green)}
+.mine-r{position:absolute;bottom:6px;left:6px;background:var(--red);color:#fff;font:700 12px Inter,sans-serif;padding:2px 7px;border-radius:6px}
+.rate{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:4px;max-width:520px}
+.rate button{height:42px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:600 15px Inter,sans-serif;cursor:pointer;padding:0}
+.rate button.on{background:var(--red);border-color:var(--red);color:#fff}
+.rate button.lit{background:color-mix(in srgb,var(--red) 22%,var(--panel))}
+.linkbtn{border:0;background:none;color:var(--mute);font:500 14px Inter,sans-serif;text-decoration:underline;cursor:pointer;padding:6px 0}
+.occ{border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:18px;background:var(--panel)}
+.occ h2{font:700 20px Archivo,sans-serif;margin:0 0 10px}
+.occ .chips{padding:0;flex-wrap:wrap;overflow:visible}
+.occ form{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.occ input.txt{flex:1 1 240px;background:var(--bg)}
+.understood{font-size:14px;color:var(--mute);margin:12px 0 0}
+.understood b{color:var(--ink);font-weight:600}
 .chip.tip[aria-pressed=true]{background:var(--green);border-color:var(--green);color:var(--bg)}
 .tipbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px}
 .tipbar label{display:flex;align-items:center;gap:8px;font-size:15px;cursor:pointer}
@@ -156,7 +169,7 @@ const S = {
   services: store.get('services', DEFAULT_SERVICES),
   omdbKey: store.get('omdbKey', ''), imdbCache: store.get('imdbCache', {}),
   lists: [], current: store.get('current', null), items: [],
-  type: 'all', query: '', view: 'list', tips: null, tipsOnlyMine: store.get('tipsOnlyMine', true), results: [], provCache: {}, allProviders: null
+  type: 'all', query: '', view: store.get('view', 'list'), occ: null, rated: null, tips: null, tipsOnlyMine: store.get('tipsOnlyMine', true), results: [], provCache: {}, allProviders: null
 };
 
 async function tmdb(path, { method = 'GET', body, user = false } = {}) {
@@ -226,7 +239,7 @@ function cardHTML(it, i) {
   const type = typeOf(it);
   const img = it.poster_path ? `<img src="${IMG}w342${esc(it.poster_path)}" alt="" loading="lazy">` : `<div class="ph">${esc(titleOf(it))}</div>`;
   return `<button class="card" data-i="${i}">
-    <div class="poster">${img}<span class="badge">${type === 'tv' ? 'Serie' : 'Film'}</span><span data-imdb="${type}-${it.id}"></span></div>
+    <div class="poster">${img}<span class="badge">${type === 'tv' ? 'Serie' : 'Film'}</span><span data-imdb="${type}-${it.id}"></span>${it.account_rating?.value ? `<span class="mine-r">Ich: ${esc(Math.round(it.account_rating.value))}</span>` : ''}</div>
     <div class="t">${esc(titleOf(it))}</div><div class="y">${esc(yearOf(it))}</div>
     <div class="logos" data-logos="${type}-${it.id}"></div></button>`;
 }
@@ -249,11 +262,12 @@ function renderGrid(items) {
 function renderChips() {
   const el = $('#chips');
   if (!S.access) { el.innerHTML = ''; return; }
-  el.innerHTML = `<button class="chip tip" id="tipChip" aria-pressed="${S.view === 'tips' && !S.query}">Vorschläge</button>` + S.lists.map(l => `<button class="chip" data-id="${esc(l.id)}" aria-pressed="${S.view === 'list' && String(l.id) === String(S.current) && !S.query}">${esc(l.name)}<small>${l.number_of_items ?? ''}</small></button>`).join('')
+  const vc = (v, label) => `<button class="chip tip" data-view="${v}" aria-pressed="${S.view === v && !S.query}">${label}</button>`;
+  el.innerHTML = vc('tips', 'Vorschläge') + vc('occ', 'Anlass') + vc('rated', 'Bewertet') + S.lists.map(l => `<button class="chip" data-id="${esc(l.id)}" aria-pressed="${S.view === 'list' && String(l.id) === String(S.current) && !S.query}">${esc(l.name)}<small>${l.number_of_items ?? ''}</small></button>`).join('')
     + `<button class="chip" id="newList">+ Neue Liste</button>`;
-  el.querySelectorAll('.chip[data-id]').forEach(b => b.onclick = () => { S.view = 'list'; S.current = b.dataset.id; store.set('current', S.current); $('#q').value = ''; S.query = ''; loadList(); });
+  el.querySelectorAll('.chip[data-id]').forEach(b => b.onclick = () => { S.view = 'list'; store.set('view', 'list'); S.current = b.dataset.id; store.set('current', S.current); $('#q').value = ''; S.query = ''; loadList(); });
   $('#newList').onclick = openNewList;
-  $('#tipChip').onclick = () => { S.view = 'tips'; $('#q').value = ''; S.query = ''; renderChips(); if (S.tips) render(); else loadTips(); };
+  el.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { S.view = b.dataset.view; store.set('view', S.view); $('#q').value = ''; S.query = ''; renderChips(); render(); });
 }
 function setStatus(t) { $('#status').textContent = t; }
 function render() {
@@ -277,6 +291,8 @@ function render() {
     $('#go').onclick = login; return;
   }
   if (S.view === 'tips') return renderTips();
+  if (S.view === 'occ') return renderOcc();
+  if (S.view === 'rated') return renderRated();
   const list = S.lists.find(l => String(l.id) === String(S.current));
   setStatus(list ? `${list.name} · ${S.items.length} ${S.items.length === 1 ? 'Titel' : 'Titel'}` : '');
   if (!renderGrid(S.items)) $('#view').innerHTML = `<div class="empty"><h2>Diese Liste ist noch leer</h2><p>Such oben nach einem Film oder einer Serie und tippe dann auf den Namen dieser Liste.</p></div>`;
@@ -324,6 +340,7 @@ $('#searchForm').addEventListener('submit', e => { e.preventDefault(); $('#q').b
 document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   S.type = b.dataset.type;
   document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  if (S.view === 'occ' && S.occ && !S.query) { const p = S.occ.preset; runOcc(S.occ.q, S.occ.text); S.occ.preset = p; }
   render();
 });
 
@@ -485,6 +502,160 @@ async function renderTips() {
   $('#tipRefresh').onclick = () => { S.tips = null; loadTips(); };
 }
 
+// ---------- Eigene Bewertung (TMDB) ----------
+async function session() {
+  if (!S.access) throw new Error('Kein Konto verbunden');
+  if (S.access.session) return S.access.session;
+  const j = await tmdb('/3/authentication/session/convert/4', { method: 'POST', body: { access_token: S.access.token } });
+  S.access.session = j.session_id; store.set('access', S.access);
+  return j.session_id;
+}
+async function myRating(it) {
+  const sid = await session();
+  const j = await tmdb(`/3/${typeOf(it)}/${it.id}/account_states?session_id=${encodeURIComponent(sid)}`);
+  return j.rated && j.rated.value ? Math.round(j.rated.value) : null;
+}
+async function setRating(it, v) {
+  const sid = await session();
+  const path = `/3/${typeOf(it)}/${it.id}/rating?session_id=${encodeURIComponent(sid)}`;
+  if (v) await tmdb(path, { method: 'POST', body: { value: v } }); else await tmdb(path, { method: 'DELETE' });
+  S.rated = null;
+}
+async function renderRateBox(it, cur) {
+  const box = $('#rateBox'); if (!box) return;
+  if (!S.access) { box.innerHTML = ''; return; }
+  if (cur === undefined) {
+    box.innerHTML = '<h3>Deine Bewertung</h3><p class="help">Lade …</p>';
+    try { cur = await myRating(it); } catch (e) { box.innerHTML = `<h3>Deine Bewertung</h3><p class="err">${esc(e.message)}</p>`; return; }
+    if (!$('#rateBox')) return;
+  }
+  box.innerHTML = `<h3>Deine Bewertung${cur ? ': ' + cur + ' / 10' : ''}</h3><div class="rate">${Array.from({ length: 10 }, (_, i) => i + 1).map(n => `<button data-v="${n}" class="${n === cur ? 'on' : n < (cur || 0) ? 'lit' : ''}" aria-label="${n} von 10">${n}</button>`).join('')}</div>${cur ? '<button class="linkbtn" id="rateDel">Bewertung entfernen</button>' : ''}`;
+  box.querySelectorAll('[data-v]').forEach(b => b.onclick = async () => {
+    const v = +b.dataset.v;
+    try { await setRating(it, v); toast(`Mit ${v} von 10 bewertet`); renderRateBox(it, v); } catch (e) { toast('Hat nicht geklappt: ' + e.message); }
+  });
+  const del = $('#rateDel');
+  if (del) del.onclick = async () => { try { await setRating(it, 0); toast('Bewertung entfernt'); renderRateBox(it, null); } catch (e) { toast('Hat nicht geklappt: ' + e.message); } };
+}
+async function renderRated() {
+  if (!S.access) { setStatus(''); $('#view').innerHTML = '<div class="empty"><h2>Erst Konto verbinden</h2><p>Deine Bewertungen werden in deinem TMDB-Konto gespeichert.</p></div>'; return; }
+  if (!S.rated) {
+    setStatus('Lade deine Bewertungen …'); $('#view').innerHTML = '';
+    try {
+      const get = async kind => { let page = 1, all = [], total = 1; do { const j = await tmdb(`/4/account/${S.access.account}/${kind}/rated?page=${page}&language=de-DE`, { user: true }); all = all.concat((j.results || []).map(r => ({ ...r, media_type: kind }))); total = j.total_pages || 1; page++; } while (page <= total && page <= 5); return all; };
+      const [m, t] = await Promise.all([get('movie'), get('tv')]);
+      S.rated = m.concat(t).sort((a, b) => (b.account_rating?.value || 0) - (a.account_rating?.value || 0));
+    } catch (e) { setStatus('Bewertungen konnten nicht geladen werden: ' + e.message); return; }
+    if (S.view !== 'rated' || S.query) return;
+  }
+  setStatus(`Deine Bewertungen · ${S.rated.length} Titel, beste zuerst`);
+  if (!renderGrid(S.rated)) $('#view').innerHTML = '<div class="empty"><h2>Noch nichts bewertet</h2><p>Tipp auf ein Cover und vergib unter „Deine Bewertung“ 1 bis 10 Punkte.</p></div>';
+}
+
+// ---------- Anlass-Suche ----------
+const OCCASIONS = [
+  { id: 'date', label: 'Date mit Freundin', m: [10749, 35, 18], t: [35, 18], not: '27,10752,99', min: 6.8 },
+  { id: 'friends', label: 'Mit Freunden lachen', m: [35], t: [35], not: '27,99' },
+  { id: 'thrill', label: 'Spannung', m: [53, 80, 9648], t: [80, 9648], not: '16,10751' },
+  { id: 'horror', label: 'Gruseln', m: [27], t: [9648], not: '16,10751' },
+  { id: 'action', label: 'Action', m: [28, 12], t: [10759] },
+  { id: 'family', label: 'Familie & Kinder', m: [10751, 16], t: [10751, 10762], not: '27,53', fsk: 12 },
+  { id: 'scifi', label: 'Sci-Fi & Fantasy', m: [878, 14], t: [10765] },
+  { id: 'feelgood', label: 'Wohlfühlen', m: [35, 10749, 10751], t: [35, 10751], not: '27,53,80,10752', min: 6.8 },
+  { id: 'true', label: 'Wahre Geschichten', m: [99, 36], t: [99] },
+  { id: 'deep', label: 'Großes Kino', m: [18], t: [18], min: 7.8, votes: 3000 }
+];
+const WORDS = [
+  [/freundin|freund\b|date|partner|frau|mann|paar|romant|liebe|kuschel/, { m: [10749, 35, 18], t: [35, 18], not: [27, 10752], min: 6.8, l: 'Romantik & Komödie' }],
+  [/lustig|lachen|witzig|komödie|comedy|humor|blödel/, { m: [35], t: [35], l: 'Komödie' }],
+  [/spannend|spannung|thriller|krimi|mord|detektiv|rätsel/, { m: [53, 80, 9648], t: [80, 9648], l: 'Spannung' }],
+  [/grusel|horror|angst|gänsehaut|halloween/, { m: [27], t: [9648], l: 'Horror' }],
+  [/action|explosion|kämpf|superheld|marvel/, { m: [28, 12], t: [10759], l: 'Action' }],
+  [/kind|familie|sohn|tochter|enkel|eltern|papa|mama/, { m: [10751, 16], t: [10751, 10762], not: [27, 53], fsk: 12, l: 'Familie' }],
+  [/sci-?fi|weltraum|zukunft|fantasy|magie|zauber/, { m: [878, 14], t: [10765], l: 'Sci-Fi & Fantasy' }],
+  [/doku|wahre|biograf|geschichte|histor/, { m: [99, 36], t: [99], l: 'Wahre Geschichten' }],
+  [/entspann|wohlfühl|gemütlich|leicht|abschalt|feel ?good/, { m: [35, 10749, 10751], t: [35, 10751], not: [27, 53, 80], l: 'Wohlfühlen' }],
+  [/anim|zeichentrick|pixar|ghibli/, { m: [16], t: [16], l: 'Animation' }],
+  [/musik|musical|konzert/, { m: [10402], t: [10402], l: 'Musik' }],
+  [/krieg/, { m: [10752], t: [10768], l: 'Krieg' }],
+  [/drama|traurig|tiefgründig|anspruchsvoll|oscar/, { m: [18], t: [18], min: 7.5, l: 'Drama' }]
+];
+function parseWish(text) {
+  const t = text.toLowerCase(), q = { m: new Set(), t: new Set(), not: new Set(), labels: [], min: 6.5, votes: 300 };
+  WORDS.forEach(([re, r]) => { if (re.test(t)) { r.m.forEach(x => q.m.add(x)); r.t.forEach(x => q.t.add(x)); (r.not || []).forEach(x => q.not.add(x)); if (r.min) q.min = Math.max(q.min, r.min); if (r.fsk) q.fsk = r.fsk; q.labels.push(r.l); } });
+  if (/kurz|nicht zu lang|wenig zeit|schnell/.test(t)) { q.short = true; q.labels.push('höchstens 100 Min.'); }
+  if (/serie|staffel|binge/.test(t)) q.only = 'tv'; else if (/\bfilm/.test(t)) q.only = 'movie';
+  if (/neu|aktuell|frisch/.test(t)) { q.recent = true; q.labels.push('neuere Titel'); }
+  if (/klassiker|alt/.test(t)) { q.classic = true; q.labels.push('Klassiker'); }
+  if (/gut bewertet|best|meisterwerk|top/.test(t)) { q.min = Math.max(q.min, 7.5); q.labels.push('top bewertet'); }
+  return q;
+}
+function presetQuery(o) { return { m: new Set(o.m), t: new Set(o.t), not: new Set((o.not || '').split(',').filter(Boolean).map(Number)), labels: [o.label], min: o.min || 6.5, votes: o.votes || 300, fsk: o.fsk }; }
+async function occBatch(O) {
+  O.page++;
+  const q = O.q, mine = S.tipsOnlyMine;
+  const base = `language=de-DE&watch_region=DE&sort_by=popularity.desc&vote_average.gte=${q.min}&vote_count.gte=${q.votes}&page=${O.page}` + (mine ? `&with_watch_providers=${S.services.join('|')}&with_watch_monetization_types=flatrate` : '');
+  const kinds = (q.only ? [q.only] : ['movie', 'tv']).filter(k => S.type === 'all' || S.type === k);
+  const res = await Promise.all(kinds.map(k => {
+    const g = [...q[k === 'movie' ? 'm' : 't']];
+    let u = `/3/discover/${k}?${base}` + (g.length ? `&with_genres=${g.join('|')}` : '') + (q.not.size ? `&without_genres=${[...q.not].join(',')}` : '');
+    if (k === 'movie' && q.short) u += '&with_runtime.lte=100&with_runtime.gte=60';
+    if (k === 'movie' && q.fsk) u += `&certification_country=DE&certification.lte=${q.fsk}`;
+    const dk = k === 'movie' ? 'primary_release_date' : 'first_air_date';
+    if (q.recent) u += `&${dk}.gte=${new Date().getFullYear() - 3}-01-01`;
+    if (q.classic) u += `&${dk}.lte=2000-12-31`;
+    return tmdb(u).then(j => { O.total = Math.max(O.total || 0, j.total_pages || 0); return (j.results || []).map(r => ({ ...r, media_type: k })); }).catch(() => []);
+  }));
+  const batch = [];
+  const n = Math.max(...res.map(r => r.length), 0);
+  for (let i = 0; i < n; i++) res.forEach(r => { const it = r[i]; if (it && it.poster_path && !O.seen.has(keyOf(it))) { O.seen.add(keyOf(it)); batch.push(it); } });
+  if (!batch.length || O.page >= (O.total || 1)) O.end = true;
+  O.items = O.items.concat(batch);
+}
+async function runOcc(q, text) {
+  S.occ = { q, text, items: [], page: 0, seen: new Set(), loading: true };
+  try {
+    if (S.access) {
+      const g = S.lists.find(l => /gesehen/i.test(l.name));
+      if (g) (await listItems(g.id).catch(() => [])).forEach(it => S.occ.seen.add(keyOf(it)));
+    }
+    await occBatch(S.occ);
+    if (S.occ.items.length < 8 && !S.occ.end) await occBatch(S.occ);
+  } finally { S.occ.loading = false; }
+  if (S.view === 'occ' && !S.query) render();
+}
+let occMore = false;
+async function moreOcc() {
+  if (occMore || !S.occ || S.occ.end) return;
+  occMore = true;
+  try { await occBatch(S.occ); } finally { occMore = false; }
+  render();
+}
+function renderOcc() {
+  setStatus('');
+  const O = S.occ;
+  const card = document.createElement('div'); card.className = 'occ';
+  card.innerHTML = `<h2>Wofür suchst du was?</h2>
+    <div class="chips">${OCCASIONS.map(o => `<button class="chip" data-occ="${o.id}" aria-pressed="${O?.preset === o.id}">${esc(o.label)}</button>`).join('')}</div>
+    <form id="occForm"><input class="txt" id="occIn" autocapitalize="sentences" placeholder="z. B. Filmabend mit meiner Freundin, eher lustig, nicht zu lang" value="${esc(O && !O.preset ? O.text : '')}"><button class="btn" type="submit">Finden</button></form>
+    <label class="understood" style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="occMine" ${S.tipsOnlyMine ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--green)">Nur auf meinen Diensten</label>
+    ${O ? `<p class="understood">${O.q.labels.length ? 'Ich suche: <b>' + esc(O.q.labels.join(' · ')) + '</b>' : 'Dazu habe ich keine Stichworte erkannt, hier die beliebtesten gut bewerteten Titel.'}${O.q.only ? ' · <b>' + (O.q.only === 'tv' ? 'nur Serien' : 'nur Filme') + '</b>' : ''}</p>` : ''}`;
+  $('#view').innerHTML = '';
+  if (O && !O.loading) {
+    if (!renderGrid(O.items)) $('#view').innerHTML = '<div class="empty"><h2>Nichts Passendes gefunden</h2><p>Versuch es mit anderen Worten oder nimm das Häkchen bei „Nur auf meinen Diensten“ raus.</p></div>';
+    if (!O.end) {
+      const m = document.createElement('div'); m.className = 'more';
+      m.innerHTML = '<button class="btn ghost">Weitere Treffer</button>';
+      m.firstChild.onclick = moreOcc; $('#view').appendChild(m);
+      if (window.IntersectionObserver) { const io = new IntersectionObserver(es => { if (es[0].isIntersecting) { io.disconnect(); m.firstChild.textContent = 'Lade …'; moreOcc(); } }, { rootMargin: '400px' }); io.observe(m); }
+    }
+  } else if (O?.loading) $('#view').innerHTML = '<p class="help">Suche passende Titel …</p>';
+  $('#view').prepend(card);
+  card.querySelectorAll('[data-occ]').forEach(b => b.onclick = () => { const o = OCCASIONS.find(x => x.id === b.dataset.occ); runOcc(presetQuery(o), o.label); S.occ.preset = o.id; render(); });
+  $('#occForm').onsubmit = e => { e.preventDefault(); const v = $('#occIn').value.trim(); if (!v) return; $('#occIn').blur(); runOcc(parseWish(v), v); render(); };
+  $('#occMine').onchange = e => { S.tipsOnlyMine = e.target.checked; store.set('tipsOnlyMine', S.tipsOnlyMine); S.tips = null; if (S.occ) { const p = S.occ.preset; runOcc(S.occ.q, S.occ.text); S.occ.preset = p; } render(); };
+}
+
 // ---------- Sheets ----------
 function sheet(html) {
   $('#sheetRoot').innerHTML = `<div class="veil" id="veil"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`;
@@ -504,6 +675,7 @@ async function openDetail(it) {
       <div id="imdbBox"></div>
       <p class="ov">${esc(it.overview || 'Keine Beschreibung vorhanden.')}</p></div></div>
     <div id="listBox"></div>
+    <div id="rateBox"></div>
     <div id="provBox"><p class="help">Lade Streaming-Infos …</p></div>`);
   imdb(type, it.id).then(im => {
     const b = $('#imdbBox'); if (!b || !im.id) return;
@@ -517,6 +689,7 @@ async function openDetail(it) {
   };
   const box = $('#provBox'); if (!box) return;
   renderListBox(it);
+  renderRateBox(it);
   box.innerHTML = de ? (group('Im Abo / kostenlos', flatOf(de)) + group('Leihen', de.rent) + group('Kaufen', de.buy) || '<h3>Streaming</h3><p class="help">Gerade bei keinem Anbieter in Deutschland.</p>')
     + (de.link ? `<p class="help">Quelle: JustWatch über TMDB · <a href="${esc(de.link)}" target="_blank" rel="noopener">Direkt zum Anbieter</a></p>` : '')
     : '<h3>Streaming</h3><p class="help">Gerade bei keinem Anbieter in Deutschland.</p>';
