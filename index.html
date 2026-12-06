@@ -864,7 +864,6 @@ async function occBatch(O) {
 async function runOcc(q, text) {
   S.occ = { q, text, items: [], page: 0, seen: new Set(), loading: true };
   try {
-    if (S.access && !S.wishKeys) await loadWishKeys();
     await occBatch(S.occ);
     if (S.occ.items.length < 8 && !S.occ.end) await occBatch(S.occ);
   } finally { S.occ.loading = false; }
@@ -897,7 +896,7 @@ function renderOcc() {
     ${O ? `<p class="understood">${O.q.labels.length ? 'Ich suche: <b>' + esc(O.q.labels.join(' · ')) + '</b>' : 'Dazu habe ich keine Stichworte erkannt, hier die beliebtesten gut bewerteten Titel.'}${O.q.only ? ' · <b>' + (O.q.only === 'tv' ? 'nur Serien' : 'nur Filme') + '</b>' : ''}</p>` : ''}`;
   $('#view').innerHTML = '';
   if (O && !O.loading) {
-    const vis = (S.occHideSeen && S.watched ? O.items.filter(it => !S.watched.has(keyOf(it))) : O.items).filter(notWished);
+    const vis = S.occHideSeen && S.watched ? O.items.filter(it => !S.watched.has(keyOf(it))) : O.items;
     if (!renderGrid(vis)) $('#view').innerHTML = '<div class="empty panel"><h2>Nichts Passendes gefunden</h2><p>Versuch es mit anderen Worten oder nimm das Häkchen bei „Nur auf meinen Diensten“ raus.</p></div>';
     if (!O.end) {
       const m = document.createElement('div'); m.className = 'more';
