@@ -492,10 +492,18 @@ async function loadList() {
 async function addTo(listId, it) {
   await tmdb(`/4/list/${listId}/items`, { method: 'POST', user: true, body: { items: [{ media_type: typeOf(it), media_id: it.id }] } });
   const l = S.lists.find(x => String(x.id) === String(listId)); if (l) l.number_of_items = (l.number_of_items || 0) + 1;
+  if (S.wishKeys && l && l === wishList()) S.wishKeys.add(keyOf(it));
 }
+async function loadWishKeys() {
+  const wl = wishList(); if (!wl) { S.wishKeys = new Set(); return S.wishKeys; }
+  S.wishKeys = new Set((await listItems(wl.id).catch(() => [])).map(keyOf));
+  return S.wishKeys;
+}
+const notWished = it => !(S.wishKeys && S.wishKeys.has(keyOf(it)));
 async function removeFrom(listId, it) {
   await tmdb(`/4/list/${listId}/items`, { method: 'DELETE', user: true, body: { items: [{ media_type: typeOf(it), media_id: it.id }] } });
   const l = S.lists.find(x => String(x.id) === String(listId)); if (l) l.number_of_items = Math.max(0, (l.number_of_items || 1) - 1);
+  if (S.wishKeys && l && l === wishList()) S.wishKeys.delete(keyOf(it));
 }
 async function listStatus(it) {
   const out = {};
@@ -691,6 +699,7 @@ async function loadTips() {
     const weighted = shuffle(liked).sort((a, b) => (b.account_rating.value + Math.random() * 3) - (a.account_rating.value + Math.random() * 3));
     const wl = wishList(), nl = notList();
     const wish = shuffle(wl ? perList[S.lists.indexOf(wl)] || [] : []);
+    S.wishKeys = new Set(wish.map(keyOf));
     const nope = nl ? perList[S.lists.indexOf(nl)] || [] : [];
     const disliked = shuffle(rated.filter(r => (r.account_rating?.value || 10) <= 4)).slice(0, 4).map(r => ({ ...r, bad: true }));
     const seedPool = weighted.concat(liked.length >= 4 ? wish.slice(0, 4) : wish);
@@ -723,7 +732,8 @@ async function moreTips() {
   render();
 }
 function visibleTips() {
-  return S.tipsOnlyMine ? S.tips.items.filter(it => { const c = S.provCache[typeOf(it) + it.id]; return c && c._de && flatOf(c._de).some(p => S.services.includes(p.provider_id)); }) : S.tips.items;
+  const items = S.tips.items.filter(notWished);
+  return S.tipsOnlyMine ? items.filter(it => { const c = S.provCache[typeOf(it) + it.id]; return c && c._de && flatOf(c._de).some(p => S.services.includes(p.provider_id)); }) : items;
 }
 async function renderTips() {
   if (!S.tips) return loadTips();
@@ -854,6 +864,7 @@ async function occBatch(O) {
 async function runOcc(q, text) {
   S.occ = { q, text, items: [], page: 0, seen: new Set(), loading: true };
   try {
+    if (S.access && !S.wishKeys) await loadWishKeys();
     await occBatch(S.occ);
     if (S.occ.items.length < 8 && !S.occ.end) await occBatch(S.occ);
   } finally { S.occ.loading = false; }
@@ -886,7 +897,7 @@ function renderOcc() {
     ${O ? `<p class="understood">${O.q.labels.length ? 'Ich suche: <b>' + esc(O.q.labels.join(' · ')) + '</b>' : 'Dazu habe ich keine Stichworte erkannt, hier die beliebtesten gut bewerteten Titel.'}${O.q.only ? ' · <b>' + (O.q.only === 'tv' ? 'nur Serien' : 'nur Filme') + '</b>' : ''}</p>` : ''}`;
   $('#view').innerHTML = '';
   if (O && !O.loading) {
-    const vis = S.occHideSeen && S.watched ? O.items.filter(it => !S.watched.has(keyOf(it))) : O.items;
+    const vis = (S.occHideSeen && S.watched ? O.items.filter(it => !S.watched.has(keyOf(it))) : O.items).filter(notWished);
     if (!renderGrid(vis)) $('#view').innerHTML = '<div class="empty panel"><h2>Nichts Passendes gefunden</h2><p>Versuch es mit anderen Worten oder nimm das Häkchen bei „Nur auf meinen Diensten“ raus.</p></div>';
     if (!O.end) {
       const m = document.createElement('div'); m.className = 'more';
