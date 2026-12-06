@@ -703,7 +703,7 @@ async function loadTips() {
     const nope = nl ? perList[S.lists.indexOf(nl)] || [] : [];
     const disliked = shuffle(rated.filter(r => (r.account_rating?.value || 10) <= 4)).slice(0, 4).map(r => ({ ...r, bad: true }));
     const seedPool = weighted.concat(liked.length >= 4 ? wish.slice(0, 4) : wish);
-    const seen = new Set([...mine.map(keyOf), ...rated.map(keyOf), ...store.get('shownTips', [])]);
+    const seen = new Set([...mine.map(keyOf), ...rated.map(keyOf), ...store.get('ratedKeys', []), ...store.get('shownTips', [])]);
     // Profil aus allen Signalen (beim ersten Mal werden die Merkmale geladen, danach gespeichert)
     const signals = [
       ...rated.slice(0, 120).map(r => ({ it: r, v: ((r.account_rating?.value || 6) - 6) / 4 })),
@@ -732,7 +732,8 @@ async function moreTips() {
   render();
 }
 function visibleTips() {
-  const items = S.tips.items.filter(notWished);
+  const rk = new Set(store.get('ratedKeys', []));
+  const items = S.tips.items.filter(it => notWished(it) && !rk.has(keyOf(it)));
   return S.tipsOnlyMine ? items.filter(it => { const c = S.provCache[typeOf(it) + it.id]; return c && c._de && flatOf(c._de).some(p => S.services.includes(p.provider_id)); }) : items;
 }
 async function renderTips() {
@@ -783,11 +784,17 @@ async function setRating(it, v) {
   if (v) await tmdb(path, { method: 'POST', body: { value: v } }); else await tmdb(path, { method: 'DELETE' });
   S.rated = null;
   if (S.watched) S.watched.add(keyOf(it));
+  // lokal merken: TMDB zeigt neue Bewertungen teils erst verzögert in der Liste
+  const rk = new Set(store.get('ratedKeys', []));
+  if (v) rk.add(keyOf(it)); else rk.delete(keyOf(it));
+  store.set('ratedKeys', [...rk].slice(-3000));
+  if (S.tips && v) S.tips.seen.add(keyOf(it));
 }
 async function fetchRated() {
-  const get = async kind => { let page = 1, all = [], total = 1; do { const j = await tmdb(`/4/account/${S.access.account}/${kind}/rated?page=${page}&language=de-DE`, { user: true }); all = all.concat((j.results || []).map(r => ({ ...r, media_type: kind }))); total = j.total_pages || 1; page++; } while (page <= total && page <= 5); return all; };
+  const get = async kind => { let page = 1, all = [], total = 1; do { const j = await tmdb(`/4/account/${S.access.account}/${kind}/rated?page=${page}&language=de-DE`, { user: true }); all = all.concat((j.results || []).map(r => ({ ...r, media_type: kind }))); total = j.total_pages || 1; page++; } while (page <= total && page <= 25); return all; };
   const [m, t] = await Promise.all([get('movie'), get('tv')]);
   S.rated = m.concat(t).sort((a, b) => (b.account_rating?.value || 0) - (a.account_rating?.value || 0));
+  const rk = new Set(store.get('ratedKeys', [])); S.rated.forEach(r => rk.add(keyOf(r))); store.set('ratedKeys', [...rk].slice(-3000));
   return S.rated;
 }
 async function renderRated() {
