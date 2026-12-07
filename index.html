@@ -183,6 +183,27 @@ hr{border:0;border-top:.5px solid var(--line);margin:22px 0}
 .taste{display:flex;flex-wrap:wrap;gap:6px;margin:-6px 0 16px}
 .taste .pill.up{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
 .taste .pill.down{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent)}
+.top5{margin:0 0 26px}
+.top5 .head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+.top5 h3{margin:0;font:800 22px var(--display);letter-spacing:-.02em}
+.top5 .head .linkbtn{padding:0}
+.t5row{display:grid;grid-auto-flow:column;grid-auto-columns:min(78%,320px);gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding:4px 2px 12px;scrollbar-width:none}
+.t5row::-webkit-scrollbar{display:none}
+.t5{scroll-snap-align:start;border:0;padding:0;text-align:left;color:#fff;cursor:pointer;border-radius:20px;overflow:hidden;position:relative;aspect-ratio:16/11;background:#222 center/cover;box-shadow:var(--shadow);font:inherit}
+.t5::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.88) 0%,rgba(0,0,0,.35) 55%,rgba(0,0,0,.1) 100%)}
+.t5 .in{position:absolute;inset:auto 0 0 0;padding:14px 16px;z-index:1}
+.t5 .rank{position:absolute;top:10px;left:14px;z-index:1;font:900 44px/1 var(--display);letter-spacing:-.04em;color:#fff;text-shadow:0 4px 18px rgba(0,0,0,.5)}
+.t5 .match{position:absolute;top:12px;right:12px;z-index:1;background:var(--grad);color:#fff;font:800 13px var(--font);padding:5px 10px;border-radius:999px}
+.t5 b{display:block;font:800 19px/1.15 var(--display);letter-spacing:-.02em}
+.t5 small{display:block;font-size:13px;opacity:.85;margin-top:4px;line-height:1.3}
+.t5:active{transform:scale(.98)}
+.analysis{margin:16px 0 0;padding:14px 16px;border-radius:16px;background:color-mix(in srgb,var(--accent) 10%,var(--bg2));border:.5px solid var(--line)}
+.analysis h4{margin:0 0 8px;font:800 15px var(--font);color:var(--accent);display:flex;align-items:center;gap:8px}
+.analysis ul{margin:0;padding-left:18px;font-size:14px;line-height:1.5}
+.analysis li{margin:3px 0}
+details.how{margin-top:4px}
+details.how summary{cursor:pointer;color:var(--mute);font-size:14px;font-weight:600}
+details.how ul{font-size:14px;color:var(--mute);padding-left:18px;margin:8px 0 0}
 .skel{height:54px;border-radius:16px;background:var(--fill);animation:pulse 1.2s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.5}}
 </style>
@@ -720,6 +741,132 @@ async function loadTips() {
   } catch (e) { setStatus('Vorschläge konnten nicht geladen werden: ' + e.message); return; }
   if (S.view === 'tips' && !S.query) render();
 }
+// ---------- Top 5: tiefe Analyse der Bewertungen ----------
+function top5Sig(rated) { return rated.map(r => keyOf(r) + ':' + (r.account_rating?.value || 0)).sort().join(',') + '|' + S.services.join('.'); }
+async function computeTop5(force) {
+  const rated = S.rated || await fetchRated();
+  const sig = top5Sig(rated);
+  const cached = store.get('top5', null);
+  if (!force && cached && cached.sig === sig && Date.now() - cached.at < 864e5) return cached;
+  const liked = rated.filter(r => (r.account_rating?.value || 0) >= 7);
+  if (liked.length < 2) return { sig, at: Date.now(), items: [], few: true };
+  if (S.view === 'tips') setStatus('Analysiere deine Bewertungen …');
+  // Ausschluss: bewertet, gesehen, gemerkt, abgelehnt
+  const perList = await Promise.all(S.lists.map(l => listItems(l.id).catch(() => [])));
+  const exclude = new Set([...perList.flat().map(keyOf), ...rated.map(keyOf), ...store.get('ratedKeys', [])]);
+  // Profil mit allen Signalen
+  const nl = notList(), wl = wishList();
+  const nope = nl ? perList[S.lists.indexOf(nl)] || [] : [], wish = wl ? perList[S.lists.indexOf(wl)] || [] : [];
+  const signals = [...rated.map(r => ({ it: r, v: ((r.account_rating?.value || 6) - 6) / 4 })), ...nope.map(r => ({ it: r, v: -0.6 })), ...wish.slice(0, 30).map(r => ({ it: r, v: 0.25 }))];
+  await featuresAll(signals.map(x => x.it), 'Lerne deinen Geschmack');
+  const prof = buildProfile(signals);
+  // Kandidaten aus den Empfehlungen ALLER Lieblinge (die besten mit 2 Seiten)
+  const seeds = liked.sort((a, b) => b.account_rating.value - a.account_rating.value).slice(0, 30);
+  const bad = rated.filter(r => (r.account_rating?.value || 10) <= 4).slice(0, 10);
+  const cand = new Map();
+  let done = 0;
+  const jobs = [...seeds.map((sd, i) => ({ sd, pg: 1 })), ...seeds.slice(0, 10).map(sd => ({ sd, pg: 2 })), ...bad.map(sd => ({ sd, pg: 1, bad: true }))];
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const { sd, pg, bad: isBad } = jobs[next++];
+      const t = typeOf(sd), rv = sd.account_rating.value;
+      const j = await tmdb(`/3/${t}/${sd.id}/recommendations?language=de-DE&page=${pg}`).catch(() => ({}));
+      (j.results || []).forEach((r, ri) => {
+        r.media_type = r.media_type || t;
+        const k = keyOf(r); if (exclude.has(k) || !r.poster_path) return;
+        const c = cand.get(k) || { it: r, s: 0, from: [] };
+        const w = (isBad ? -1.6 : (rv - 6) / 4) * (1 - Math.min(ri + (pg - 1) * 20, 39) / 50);
+        c.s += w; if (!isBad) c.from.push({ t: titleOf(sd), v: rv, w });
+        cand.set(k, c);
+      });
+      if (S.view === 'tips') setStatus(`Analysiere deine Bewertungen … ${++done} von ${jobs.length}`);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  let pool = [...cand.values()].filter(c => c.s > 0 && (c.it.vote_count || 0) >= 200 && (c.it.vote_average || 0) >= 6.6)
+    .sort((a, b) => b.s * quickFactor(b.it, prof) - a.s * quickFactor(a.it, prof)).slice(0, 45);
+  await featuresAll(pool.map(c => c.it), 'Prüfe die besten Kandidaten');
+  const maxS = Math.max(...pool.map(c => c.s), 0.01);
+  pool.forEach(c => {
+    c.f = featStore[keyOf(c.it)] || [];
+    c.aff = affinity(c.f, prof);
+    c.seedN = new Set(c.from.map(x => x.t)).size;
+    const q = Math.min(1, Math.max(0, ((c.it.vote_average || 0) - 6.5) / 2));
+    c.score = 0.42 * (c.s / maxS) + 0.38 * Math.max(0, Math.min(1, 0.5 + c.aff)) + 0.12 * q + 0.08 * Math.min(1, c.seedN / 4);
+  });
+  pool = pool.filter(c => c.aff > -0.2).sort((a, b) => b.score - a.score);
+  // IMDb nur für die besten 12 (Tageslimit schonen)
+  await Promise.all(pool.slice(0, 12).map(async c => { c.im = S.omdbKey ? await imdb(typeOf(c.it), c.it.id).catch(() => null) : null; c.de = await providers(typeOf(c.it), c.it.id); }));
+  pool.slice(0, 12).forEach(c => { const r = imdbNum(c.im); if (r != null) c.score += r >= 7.5 ? 0.05 : r < 6.5 ? -0.3 : 0; });
+  // Vielfalt: nicht fünfmal dieselbe Regie oder Genre-Kombination
+  const picked = [];
+  const cands = pool.slice(0, 12).sort((a, b) => b.score - a.score);
+  while (picked.length < 5 && cands.length) {
+    cands.forEach(c => {
+      c.adj = c.score;
+      picked.forEach(p => {
+        if (c.f.some(t => t[0] === 'd' && p.f.includes(t))) c.adj *= 0.75;
+        const gc = c.f.filter(t => t[0] === 'g').slice(0, 2).join(), gp = p.f.filter(t => t[0] === 'g').slice(0, 2).join();
+        if (gc && gc === gp) c.adj *= 0.88;
+      });
+    });
+    cands.sort((a, b) => b.adj - a.adj);
+    picked.push(cands.shift());
+  }
+  const best = picked[0]?.score || 1;
+  const items = picked.map(c => {
+    const top = [...new Map(c.from.sort((a, b) => b.w - a.w).map(x => [x.t, x])).values()].slice(0, 3);
+    const tok = cat => c.f.filter(t => t[0] === cat && prof[t] > 0.08 && tokName[t]).sort((a, b) => prof[b] - prof[a]).map(t => tokName[t]);
+    const reasons = [];
+    if (top.length) reasons.push(`Ähnlich zu ${top.map(x => `„${x.t}“ (${x.v}/10)`).join(', ')}`);
+    const d = tok('d'); if (d.length) reasons.push(`Regie/Macher: ${d.slice(0, 2).join(', ')}, deren Arbeiten du gut bewertest`);
+    const k = tok('k'); if (k.length) reasons.push(`Themen, die du magst: ${k.slice(0, 4).join(', ')}`);
+    const p = tok('p'); if (p.length) reasons.push(`Mit ${p.slice(0, 3).join(', ')}`);
+    const g = tok('g'); if (g.length) reasons.push(`Genres aus deinen Favoriten: ${g.slice(0, 3).join(', ')}`);
+    const misc = ['e', 'l', 'm', 'q', 'r'].map(x => tok(x)[0]).filter(Boolean); if (misc.length) reasons.push(`Passt auch bei: ${misc.slice(0, 3).join(', ')}`);
+    const r = imdbNum(c.im); reasons.push(`Bewertung: ${r != null ? 'IMDb ' + String(r).replace('.', ',') : 'TMDB ' + (c.it.vote_average || 0).toFixed(1).replace('.', ',')}${c.seedN > 1 ? ` · von ${c.seedN} deiner Lieblinge empfohlen` : ''}`);
+    const mine = flatOf(c.de).filter(pp => S.services.includes(pp.provider_id)).map(pp => pp.provider_name);
+    reasons.push(mine.length ? `Läuft bei dir: ${uniq(flatOf(c.de)).filter(pp => S.services.includes(pp.provider_id)).map(pp => pp.provider_name).slice(0, 2).join(', ')}` : 'Nicht in deinen Abos, siehe Streaming unten');
+    const match = Math.round(70 + 29 * Math.max(0, Math.min(1, c.score / best)) * Math.min(1, 0.75 + c.aff));
+    return { it: c.it, match: Math.min(99, match), reasons, short: top[0] ? `Wie „${top[0].t}“` : (d[0] ? 'Regie: ' + d[0] : (k[0] || '')) };
+  });
+  // Kurzanalyse des Profils
+  const avg = rated.reduce((a, r) => a + (r.account_rating?.value || 0), 0) / rated.length;
+  const topTok = cat => Object.entries(prof).filter(([t, v]) => t[0] === cat && v > 0.1 && tokName[t]).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => tokName[t]);
+  const lowTok = Object.entries(prof).filter(([t, v]) => 'gk'.includes(t[0]) && v < -0.1 && tokName[t]).sort((a, b) => a[1] - b[1]).slice(0, 3).map(([t]) => tokName[t]);
+  const how = [
+    `${rated.length} Bewertungen ausgewertet, Durchschnitt ${avg.toFixed(1).replace('.', ',')}/10, ${liked.length} Lieblinge (7+)`,
+    topTok('g').length ? `Lieblingsgenres: ${topTok('g').join(', ')}` : '',
+    topTok('k').length ? `Lieblingsthemen: ${topTok('k').join(', ')}` : '',
+    topTok('d').length ? `Regie, die dir liegt: ${topTok('d').join(', ')}` : '',
+    [...topTok('e'), ...topTok('m'), ...topTok('q')].length ? `Tendenz: ${[...topTok('e'), ...topTok('m'), ...topTok('q')].slice(0, 4).join(', ')}` : '',
+    lowTok.length ? `Eher nicht dein Fall: ${lowTok.join(', ')}` : '',
+    `${cand.size} Kandidaten aus den Empfehlungen deiner Lieblinge geprüft, die besten nach Ähnlichkeit, Profil, Qualität und Vielfalt ausgewählt`
+  ].filter(Boolean);
+  const res = { sig, at: Date.now(), items, how };
+  store.set('top5', res);
+  return res;
+}
+async function loadTop5(force) {
+  if (!S.access) return;
+  S.top5 = { loading: true };
+  if (S.view === 'tips') render();
+  try { S.top5 = await computeTop5(force); } catch (e) { S.top5 = { error: e.message }; }
+  if (S.view === 'tips' && !S.query) render();
+}
+function top5HTML() {
+  const T5 = S.top5;
+  if (!T5) return '';
+  if (T5.loading) return `<section class="top5"><div class="head"><h3>Deine Top 5</h3></div><div class="skel" style="height:180px"></div></section>`;
+  if (T5.error) return '';
+  if (T5.few) return `<section class="top5"><div class="head"><h3>Deine Top 5</h3></div><p class="help">Bewerte mindestens zwei Titel mit 7 oder mehr, dann analysiere ich deinen Geschmack und zeige dir hier deine fünf besten Treffer.</p></section>`;
+  if (!T5.items.length) return '';
+  return `<section class="top5"><div class="head"><h3>Deine Top 5</h3><button class="linkbtn" id="t5re">Neu berechnen</button></div>
+    <div class="t5row">${T5.items.map((x, i) => { const b = x.it.backdrop_path ? `${IMG}w780${x.it.backdrop_path}` : x.it.poster_path ? `${IMG}w500${x.it.poster_path}` : ''; return `<button class="t5" data-t5="${i}" style="background-image:url('${esc(b)}')"><span class="rank">${i + 1}</span><span class="match">${x.match} %</span><span class="in"><b>${esc(titleOf(x.it))}</b><small>${esc(x.short)}</small></span></button>`; }).join('')}</div>
+    <details class="how"><summary>So habe ich analysiert</summary><ul>${(T5.how || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul></details></section>`;
+}
+
 let tipsLoading = false;
 async function moreTips() {
   if (tipsLoading || !S.tips) return;
@@ -733,7 +880,8 @@ async function moreTips() {
 }
 function visibleTips() {
   const rk = new Set(store.get('ratedKeys', []));
-  const items = S.tips.items.filter(it => notWished(it) && !rk.has(keyOf(it)));
+  const t5 = new Set((S.top5?.items || []).map(x => keyOf(x.it)));
+  const items = S.tips.items.filter(it => notWished(it) && !rk.has(keyOf(it)) && !t5.has(keyOf(it)));
   return S.tipsOnlyMine ? items.filter(it => { const c = S.provCache[typeOf(it) + it.id]; return c && c._de && flatOf(c._de).some(p => S.services.includes(p.provider_id)); }) : items;
 }
 async function renderTips() {
@@ -761,6 +909,10 @@ async function renderTips() {
       bar.after(t);
     }
   }
+  $('#view').insertAdjacentHTML('afterbegin', top5HTML());
+  $('#view').querySelectorAll('[data-t5]').forEach(b => b.onclick = () => { const x = S.top5.items[+b.dataset.t5]; x.it._top = x; openDetail(x.it); });
+  if ($('#t5re')) $('#t5re').onclick = () => loadTop5(true);
+  if (!S.top5 && S.access) loadTop5(false);
   $('#onlyMine').onchange = e => { S.tipsOnlyMine = e.target.checked; store.set('tipsOnlyMine', S.tipsOnlyMine); render(); };
   $('#tipRefresh').onclick = () => { S.tips = null; loadTips(); };
 }
@@ -885,9 +1037,10 @@ async function moreOcc() {
 }
 async function loadWatched() {
   if (S.watched || !S.access) return;
-  const g = S.lists.find(l => /gesehen/i.test(l.name));
-  const [gs, rated] = await Promise.all([g ? listItems(g.id).catch(() => []) : [], S.rated ? S.rated : fetchRated().catch(() => [])]);
-  S.watched = new Set([...gs, ...rated].map(keyOf));
+  // nur die Liste „Gesehen“ (bewertete Titel landen dort ohnehin automatisch)
+  const g = seenList();
+  const gs = g ? await listItems(g.id).catch(() => []) : [];
+  S.watched = new Set(gs.map(keyOf));
   if (S.view === 'occ' && !S.query) render();
 }
 function renderOcc() {
@@ -944,6 +1097,7 @@ async function ensureList(find, name) {
 function afterChange(it) {
   S.watched = null; S.rated = null;
   if (S.tips) S.tips.items = S.tips.items.filter(x => keyOf(x) !== keyOf(it));
+  if (S.top5?.items) S.top5.items = S.top5.items.filter(x => keyOf(x.it) !== keyOf(it));
   if (S.view === 'list' && !S.query) loadList(); else render();
 }
 function doneAndBack(it, msg) { toast(msg); closeSheet(); afterChange(it); }
@@ -955,7 +1109,7 @@ async function openDetail(it) {
   sheet(`<div class="hero" style="${back ? `background-image:url('${esc(back)}')` : 'background:var(--fill)'}">${closeBtn}</div>
     <div class="dhead"><div class="poster">${img}</div><div class="dtitle"><h2>${esc(titleOf(it))}</h2>
       <div class="pills" id="pills"><span class="pill">${type === 'tv' ? 'Serie' : 'Film'}</span>${yearOf(it) ? `<span class="pill">${esc(yearOf(it))}</span>` : ''}${it.vote_average ? `<span class="pill">TMDB ★ ${esc(it.vote_average.toFixed(1).replace('.', ','))}</span>` : ''}</div></div></div>
-    ${it._why ? `<div class="why"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>Für dich: ${esc(it._why)}</div>` : ''}
+    ${it._top ? `<div class="analysis"><h4><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>Top-Pick · ${it._top.match} % Übereinstimmung</h4><ul>${it._top.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>` : it._why ? `<div class="why"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>Für dich: ${esc(it._why)}</div>` : ''}
     <div class="act" id="actBox"><div class="skel"></div></div>
     <p class="ov">${esc(it.overview || 'Keine Beschreibung vorhanden.')}</p>
     <div id="provBox"></div>`, 'detail');
